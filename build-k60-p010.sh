@@ -519,7 +519,8 @@ mapper_anchor = """   std::vector<PlaneLayout> &layouts = *layouts_opt;
 """
 mapper_special = """   std::vector<PlaneLayout> &layouts = *layouts_opt;
 
-   /* Qualcomm HAL 0x124 (P010_UBWC) exposes four PlaneLayouts in the
+   /* QCOM_P010_MAPPER4_INLINE_UBWC_NORMALIZATION: HAL 0x124 (P010_UBWC)
+    * exposes four PlaneLayouts in the
     * order Y data, UV data, Y metadata, UV metadata. All four sections are
     * inline in the image dma-buf (native-handle FD 0). FD 1 is the separate
     * Gralloc MetaData_t sideband allocation, not UBWC image storage.
