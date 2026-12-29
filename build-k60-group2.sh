@@ -64,37 +64,8 @@ PY
 grep -q 'static_cast<ChromaSiting>(4)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
 grep -q 'static_cast<ChromaSiting>(5)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
 
-# Group 2 item 4: HAL 0x124 Mapper4 four-plane FD0 mapping.
-# 3.34. Qualcomm HAL 0x124 has four logical DRM planes inside FD0.
-# native_handle FD1 is the private Gralloc MetaData_t sidecar, not plane data.
-# Mesa's generic Mapper4 offset==0 heuristic otherwise routes the QTI metadata
-# planes to FD1. Keep every plane's backing FD on the primary image allocation.
-python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-s = p.read_text(encoding="utf-8")
-anchor = "   out->num_planes = layouts.size();\n\n   int fd_index = 0;"
-replacement = """   out->num_planes = layouts.size();
-
-   if (hnd->hal_format == 0x124) {
-      if (layouts.size() != 4 || hnd->handle->numFds < 1)
-         return -EINVAL;
-
-      for (uint32_t i = 0; i < layouts.size(); i++) {
-         out->strides[i] = layouts[i].strideInBytes;
-         out->offsets[i] = layouts[i].offsetInBytes;
-         out->fds[i] = hnd->handle->data[0];
-      }
-      return 0;
-   }
-
-   int fd_index = 0;"""
-if s.count(anchor) != 1:
-    raise SystemExit(f"Mapper4 QCOM P010 FD mapping anchor mismatch: {s.count(anchor)}")
-s = s.replace(anchor, replacement, 1)
-p.write_text(s, encoding="utf-8")
-print("QCOM_P010_MAPPER4_PLANES_USE_PRIMARY_FD=PASS")
-PY
+# Item 4 intentionally excluded in this isolated candidate.
+# The original Mapper4 plane-to-FD assignment remains unchanged.
 
 # 3.55. Preserve Mesa's upstream Android Gralloc provider order.
 # Mapper4 stays ahead of the legacy QCOM perform() provider when available.
@@ -263,9 +234,6 @@ mapper = (root / "src/util/u_gralloc/u_gralloc_imapper4_api.cpp").read_text()
 required = [
     "static_cast<ChromaSiting>(4)",
     "static_cast<ChromaSiting>(5)",
-    "if (hnd->hal_format == 0x124)",
-    "layouts.size() != 4",
-    "out->fds[i] = hnd->handle->data[0]",
 ]
 for token in required:
     if token not in mapper:
@@ -295,7 +263,7 @@ for rel, tokens in checks.items():
     for token in tokens:
         if token in data:
             raise SystemExit("GROUP1_OR_GROUP3_PATCH_LEAK: " + rel + ": " + token)
-print("GROUP2_SOURCE_SCOPE=PASS (only Mapper4 AIDL v4 + HAL 0x124 FD0 runtime code)")
+print("ITEM3_ONLY_SOURCE_SCOPE=PASS (Mapper4 AIDL v4 enum compatibility only)")
 PY
 git -C "$MESA" diff --check
 echo "GROUP2_PATCH_VALIDATION=PASS"
