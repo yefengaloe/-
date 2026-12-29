@@ -2,7 +2,7 @@ name: K60 Turnip Group 2 Mapper4 / FD0 build
 
 on:
   push:
-    branches: [test-group2-mapper4-fd0-only]
+    branches: [test-group2-mapper4-fd0-only, test-group2-item3-aidl-v4-only]
     paths:
       - "build-k60-group2.sh"
       - ".github/workflows/k60-group2.yml"
