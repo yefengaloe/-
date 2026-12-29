@@ -125,10 +125,14 @@ jobs:
           LIBS=(
             "$MAPPER_LIBDIR/android.hardware.graphics.mapper@4.0.so"
             -L"$MAPPER_LIBDIR" "-Wl,-rpath-link,$MAPPER_LIBDIR"
-            -lgralloctypes -lhidlbase -lhwbinder -lutils -lbase
-            -lcutils -llog -lbinder_ndk -lc++
-            -landroid -ldl
           )
+          for lib in gralloctypes hidlbase hwbinder utils base cutils log binder_ndk c++; do
+            if [[ -s "$MAPPER_LIBDIR/lib$lib.so" ]]; then LIBS+=("-l$lib"); fi
+          done
+          for lib in android.hardware.graphics.common@1.2 android.hidl.base@1.0; do
+            if [[ -s "$MAPPER_LIBDIR/$lib.so" ]]; then LIBS+=("$MAPPER_LIBDIR/$lib.so"); fi
+          done
+          LIBS+=(-landroid -ldl)
           "$CXX" -std=c++17 -O2 -fPIE -pie -fno-exceptions \
             -fno-unwind-tables -fno-asynchronous-unwind-tables -nostdlib++ \
             "${CFLAGS[@]}" tools/k60-ahb-mapper4-layout-probe.cpp \
