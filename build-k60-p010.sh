@@ -480,6 +480,7 @@ python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" \
           "$MESA/src/freedreno/fdl/freedreno_layout.h" \
           "$MESA/src/freedreno/fdl/fd6_layout.c" <<'PY'
 import pathlib
+import re
 import sys
 
 mapper4, vk_android, tu_image, fdl_header, fdl_source = map(pathlib.Path, sys.argv[1:])
@@ -563,73 +564,78 @@ mapper4.write_text(s, encoding="utf-8")
 # Allow zero offsets only for this exact QCOM P010/UBWC two-plane, same-FD
 # normalized layout. Other formats and truly disjoint planes remain rejected.
 s = vk_android.read_text(encoding="utf-8")
-old_disjoint = """   bool is_disjoint = false;
-   for (size_t i = 1; i < info.num_planes; i++) {
-      if (info.offsets[i] == 0) {
-         is_disjoint = true;
-         break;
-      }
-   }
-"""
-new_disjoint = """   const bool is_qcom_p010_single_bo =
-      info.drm_fourcc == DRM_FORMAT_NV12 &&
-      info.modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
-      info.num_planes == 2 &&
-      info.offsets[0] == 0 && info.offsets[1] == 0 &&
-      info.fds[0] >= 0 && info.fds[1] == info.fds[0];
-
-   bool is_disjoint = false;
-   for (size_t i = 1; i < info.num_planes; i++) {
-      if (info.offsets[i] == 0 && !is_qcom_p010_single_bo) {
-         is_disjoint = true;
-         break;
-      }
-   }
-"""
-if s.count(old_disjoint) != 1:
-    raise SystemExit(f"vk_android disjoint-check anchor mismatch: {s.count(old_disjoint)}")
-s = s.replace(old_disjoint, new_disjoint, 1)
+disjoint_pattern = re.compile(
+    r'(?m)^(?P<indent>[ \t]*)bool\s+is_disjoint\s*=\s*false;[ \t]*\r?\n'
+    r'[ \t]*for\s*\(size_t\s+i\s*=\s*1;\s*i\s*<\s*info\.num_planes;\s*i\+\+\)\s*\{[ \t]*\r?\n'
+    r'[ \t]*if\s*\(info\.offsets\[i\]\s*==\s*0\)\s*\{[ \t]*\r?\n'
+    r'[ \t]*is_disjoint\s*=\s*true;[ \t]*\r?\n'
+    r'[ \t]*break;[ \t]*\r?\n'
+    r'[ \t]*\}[ \t]*\r?\n'
+    r'[ \t]*\}'
+)
+matches = list(disjoint_pattern.finditer(s))
+if len(matches) != 1:
+    raise SystemExit(f"vk_android disjoint loop match count: {len(matches)}")
+indent = matches[0].group("indent")
+new_disjoint = (
+    f"{indent}const bool is_qcom_p010_single_bo =\n"
+    f"{indent}   info.drm_fourcc == DRM_FORMAT_NV12 &&\n"
+    f"{indent}   info.modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&\n"
+    f"{indent}   info.num_planes == 2 &&\n"
+    f"{indent}   info.offsets[0] == 0 && info.offsets[1] == 0 &&\n"
+    f"{indent}   info.fds[0] >= 0 && info.fds[1] == info.fds[0];\n\n"
+    f"{indent}bool is_disjoint = false;\n"
+    f"{indent}for (size_t i = 1; i < info.num_planes; i++) {{\n"
+    f"{indent}   if (info.offsets[i] == 0 && !is_qcom_p010_single_bo) {{\n"
+    f"{indent}      is_disjoint = true;\n"
+    f"{indent}      break;\n"
+    f"{indent}   }}\n"
+    f"{indent}}}"
+)
+m = matches[0]
+s = s[:m.start()] + new_disjoint + s[m.end():]
 vk_android.write_text(s, encoding="utf-8")
 
 # Both logical Vulkan planes arrive with offset 0. Build Y and UV FDL
 # layouts independently from their true pixel pitches, then stitch UV after
 # Y's UBWC metadata + pixel allocation using Mesa's shared FDL helper.
 s = tu_image.read_text(encoding="utf-8")
-layout_anchor = """      image->total_size = MAX2(image->total_size, layout->size);
-   }
-
-   image->max_tile_w_constraint_fdm = ~0;
-"""
-layout_replacement = """      image->total_size = MAX2(image->total_size, layout->size);
-   }
-
-   if (plane_layouts &&
-       modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
-       image->vk.format ==
-          VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16) {
-      /* External QCOM P010_UBWC is a single-BO NV12-family layout. Both
-       * explicit Vulkan plane offsets are zero by design; lay out UV after
-       * Y metadata + Y pixels so FDL's UBWC descriptors address the right
-       * in-buffer metadata sections.
-       */
-      if (tu6_plane_count(image->vk.format) != 2 ||
-          image->vk.mip_levels != 1 ||
-          image->vk.array_layers != 1 ||
-          image->vk.extent.depth != 1 ||
-          !image->layout[0].ubwc || !image->layout[1].ubwc)
-         return vk_error(device, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);
-
-      image->total_size =
-         fdl6_layout_multiplanar_image(&image->layout[0],
-                                       &image->layout[1],
-                                       image->vk.mip_levels);
-   }
-
-   image->max_tile_w_constraint_fdm = ~0;
-"""
-if s.count(layout_anchor) != 1:
-    raise SystemExit(f"tu_image layout-stitch anchor mismatch: {s.count(layout_anchor)}")
-s = s.replace(layout_anchor, layout_replacement, 1)
+layout_pattern = re.compile(
+    r'(?m)^(?P<indent>[ \t]*)image->total_size\s*=\s*MAX2\(image->total_size,\s*layout->size\);[ \t]*\r?\n'
+    r'(?P=indent)\}[ \t]*\r?\n[ \t]*\r?\n'
+    r'(?P=indent)image->max_tile_w_constraint_fdm\s*=\s*~0;'
+)
+matches = list(layout_pattern.finditer(s))
+if len(matches) != 1:
+    raise SystemExit(f"tu_image layout-stitch anchor match count: {len(matches)}")
+indent = matches[0].group("indent")
+layout_replacement = (
+    f"{indent}image->total_size = MAX2(image->total_size, layout->size);\n"
+    f"{indent}}}\n\n"
+    f"{indent}if (plane_layouts &&\n"
+    f"{indent}    modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&\n"
+    f"{indent}    image->vk.format ==\n"
+    f"{indent}       VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16) {{\n"
+    f"{indent}   /* External QCOM P010_UBWC is a single-BO NV12-family layout. Both\n"
+    f"{indent}    * explicit Vulkan plane offsets are zero by design; lay out UV after\n"
+    f"{indent}    * Y metadata + Y pixels so FDL's UBWC descriptors address the right\n"
+    f"{indent}    * in-buffer metadata sections.\n"
+    f"{indent}    */\n"
+    f"{indent}   if (tu6_plane_count(image->vk.format) != 2 ||\n"
+    f"{indent}       image->vk.mip_levels != 1 ||\n"
+    f"{indent}       image->vk.array_layers != 1 ||\n"
+    f"{indent}       image->vk.extent.depth != 1 ||\n"
+    f"{indent}       !image->layout[0].ubwc || !image->layout[1].ubwc)\n"
+    f"{indent}      return vk_error(device, VK_ERROR_INVALID_DRM_FORMAT_MODIFIER_PLANE_LAYOUT_EXT);\n\n"
+    f"{indent}   image->total_size =\n"
+    f"{indent}      fdl6_layout_multiplanar_image(&image->layout[0],\n"
+    f"{indent}                                    &image->layout[1],\n"
+    f"{indent}                                    image->vk.mip_levels);\n"
+    f"{indent}}}\n\n"
+    f"{indent}image->max_tile_w_constraint_fdm = ~0;"
+)
+m = matches[0]
+s = s[:m.start()] + layout_replacement + s[m.end():]
 tu_image.write_text(s, encoding="utf-8")
 
 print("QCOM_P010_MAPPER4_INLINE_UBWC_NORMALIZATION=PASS")
