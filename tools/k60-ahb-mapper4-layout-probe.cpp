@@ -2,6 +2,7 @@
 #include <android/hardware/graphics/mapper/4.0/IMapper.h>
 #include <android/hardware_buffer.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <gralloctypes/Gralloc4.h>
 #include <inttypes.h>
 #include <stdint.h>
