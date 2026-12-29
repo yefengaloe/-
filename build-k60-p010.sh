@@ -255,18 +255,22 @@ s = re.sub(
     count=1,
 )
 
-# Recognize any supported COMPRESSED variant as UBWC for layout setup.
-ubwc_pat = re.compile(
+# Force UBWC for either supported compressed layout, including P010 DX.
+force_ubwc_pat = re.compile(
     r'if\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*'
-    r'assert\s*\(\s*ubwc_enabled\s*\)\s*;'
+    r'\{\s*assert\s*\(\s*!force_linear_tile\s*\)\s*;\s*'
+    r'ubwc_enabled\s*=\s*true\s*;\s*force_ubwc\s*=\s*true\s*;\s*\}'
 )
-m = list(ubwc_pat.finditer(s))
-if len(m)!=1:
-    raise SystemExit(f"tu_image UBWC gate: expected one match, got {len(m)}")
-s = ubwc_pat.sub(
-    'if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||\n'
-    '          modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))\n'
-    '         assert(ubwc_enabled);',
+m = list(force_ubwc_pat.finditer(s))
+if len(m) != 1:
+    raise SystemExit(f"tu_image force_ubwc block: expected one match, got {len(m)}")
+s = force_ubwc_pat.sub(
+    'if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||\\n'
+    '          modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) {\\n'
+    '         assert(!force_linear_tile);\\n'
+    '         ubwc_enabled = true;\\n'
+    '         force_ubwc = true;\\n'
+    '      }',
     s,
     count=1,
 )
