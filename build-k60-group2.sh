@@ -460,17 +460,16 @@ Original user-uploaded baseline size: $(stat -c %s "$BASELINE_SO")
 Mesa source baseline: $ACTUAL (27.0.0-devel)
 NDK: $NDK_VERSION
 Android build interface: Android 15 VNDK v34 / Mapper4 and Gralloc4 metadata API
-Group 2 runtime modifications only:
+Isolated runtime modification only:
   (3) Mapper4 Android 15 AIDL v4 ChromaSiting enum compatibility.
-  (4) HAL 0x124 Mapper4 four-plane FD mapping: all four plane FDs use native_handle FD0.
-Excluded: Group 1 P010 format recognition and MR !45721; Group 3 four-plane vk_android validation, scratch-array capacity, and FDL Y/UV metadata offset remapping.
+Explicitly excluded: (4) HAL 0x124 four-plane FD0 remapping; Group 1 P010 format recognition and MR !45721; Group 3 four-plane vk_android validation, scratch-array capacity, and FDL Y/UV metadata offset remapping.
 C++ runtime: platform libc++.so (std::__1 ABI); no libc++_shared.so dependency.
 The uploaded original .so is SHA-256 audited as the reference baseline; the output is rebuilt from pinned Mesa source because source-level fixes cannot safely be applied by editing ELF bytes.
 Package: standalone Android Vulkan HAL payload, not a full KernelSU module.
 INFO
 (
   cd "$OUT"
-  zip -9 -q "K60_Turnip_Group2_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
+  zip -9 -q "K60_Turnip_Item3Only_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
 )
 echo "BUILD_RESULT=PASS"
 echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
