@@ -173,7 +173,7 @@ NATIVE
 
 # 5. Build only Turnip: Android ARM64 + KGSL. No Gallium, EGL, GBM, or IMapper5.
 rm -rf "$MESA/build" "$WORK/install"
-meson setup "$MESA/build" \
+meson setup "$MESA/build" "$MESA" \
     --cross-file "$WORK/android-aarch64.txt" \
     --native-file "$WORK/native.txt" \
     --prefix "$WORK/install" \
