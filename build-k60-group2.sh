@@ -43,7 +43,7 @@ ACTUAL="$(git -C "$MESA" rev-parse HEAD)"
 echo "BASE_COMMIT=$ACTUAL"
 
 
-# Group 2 item 3: Android 15 Mapper4 AIDL v4 enum compatibility.
+# Group 2 item 3: Android 15 Mapper4 AIDL v4 compatibility.
 # 3.4. Keep Mesa 27's Mapper4 source compatible with Android 15 AIDL v4.
 # ChromaSiting values 4/5 were added to the later AIDL v5 API; Android 15
 # VNDK v34 exposes AIDL v4 headers, so spell those stable numeric values
@@ -66,7 +66,7 @@ PY
 grep -q 'static_cast<ChromaSiting>(4)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
 grep -q 'static_cast<ChromaSiting>(5)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
 
-# Group 2 item 4: HAL 0x124 Mapper4 four-plane primary FD mapping.
+# Group 2 item 4: HAL 0x124 Mapper4 four-plane FD0 mapping.
 # 3.34. Qualcomm HAL 0x124 has four logical DRM planes inside FD0.
 # native_handle FD1 is the private Gralloc MetaData_t sidecar, not plane data.
 # Mesa's generic Mapper4 offset==0 heuristic otherwise routes the QTI metadata
@@ -243,8 +243,8 @@ print("MESA_MAPPER4_DEPENDENCY=ENABLED_FOR_ANDROID_STUB")
 PY
 
 
-# Group 2 source-scope guard: only the Mapper4 implementation and its Meson
-# build dependency may differ from the pinned upstream Mesa tree.
+# Group 2 runtime source-scope guard. meson.build is modified only to expose
+# the existing Android Mapper4 dependency under android-stub=true.
 python3 - "$MESA" <<'PY'
 import pathlib, subprocess, sys
 root = pathlib.Path(sys.argv[1])
@@ -260,7 +260,6 @@ if changed != expected:
         "GROUP2_SOURCE_SCOPE_FAIL: unexpected=" + ", ".join(sorted(changed - expected)) +
         "; missing=" + ", ".join(sorted(expected - changed))
     )
-
 mapper = (root / "src/util/u_gralloc/u_gralloc_imapper4_api.cpp").read_text()
 required = [
     "static_cast<ChromaSiting>(4)",
@@ -272,8 +271,6 @@ required = [
 for token in required:
     if token not in mapper:
         raise SystemExit("GROUP2_PATCH_CONTENT_FAIL: " + token)
-
-# Confirm that Group 1 and Group 3 runtime changes are absent.
 checks = {
     "src/util/u_gralloc/u_gralloc_internal.c": (
         "{0x11f, YCbCr, 4, DRM_FORMAT_P010}",
@@ -299,12 +296,10 @@ for rel, tokens in checks.items():
     for token in tokens:
         if token in data:
             raise SystemExit("GROUP1_OR_GROUP3_PATCH_LEAK: " + rel + ": " + token)
-
-print("GROUP2_SOURCE_SCOPE=PASS (runtime patch limited to Mapper4 AIDL v4 + HAL 0x124 FD0)")
+print("GROUP2_SOURCE_SCOPE=PASS (only Mapper4 AIDL v4 + HAL 0x124 FD0 runtime code)")
 PY
 git -C "$MESA" diff --check
 echo "GROUP2_PATCH_VALIDATION=PASS"
-
 
 
 # 4. Prepare Android NDK r27d (API 35) cross compiler.
@@ -412,6 +407,23 @@ cpu = 'x86_64'
 endian = 'little'
 NATIVE
 
+
+
+
+# Audit the exact original .so uploaded by the user and preserved in this branch.
+BASELINE_SO="$ROOT/vulkan.adreno.so"
+EXPECTED_BASELINE_SHA256="cb0b54491729a5d88d54872efe9669f061c10118380a9869659dd0ea650f2a16"
+[[ -s "$BASELINE_SO" ]] || die "User-uploaded original vulkan.adreno.so is missing"
+BASELINE_SHA256="$(sha256sum "$BASELINE_SO" | awk '{print $1}')"
+[[ "$BASELINE_SHA256" == "$EXPECTED_BASELINE_SHA256" ]] || die "Uploaded baseline SHA-256 mismatch: $BASELINE_SHA256"
+"$NDK_BIN/llvm-readelf" -h "$BASELINE_SO" | grep -q 'AArch64' || die "Uploaded baseline is not ELF AArch64"
+"$NDK_BIN/llvm-nm" -D --defined-only "$BASELINE_SO" | awk '{print $NF}' | grep -Fxq 'HMI' || die "Uploaded baseline does not export HMI"
+echo "USER_UPLOADED_BASELINE_AUDIT=PASS"
+echo "USER_BASELINE_SO_SHA256=$BASELINE_SHA256"
+echo "USER_BASELINE_SO_SIZE=$(stat -c %s "$BASELINE_SO")"
+"$NDK_BIN/llvm-readelf" -n "$BASELINE_SO" | grep -F 'Build ID' || true
+
+
 # 5. Build Turnip with the Android 15 Mapper4 metadata provider.
 # android-stub=true remains enabled for non-Mapper Android dependencies, but
 # dep_android_mapper4 is explicitly discovered from the VNDK v34 pkg-config file.
@@ -445,48 +457,8 @@ ninja -C "$MESA/build" -j2 src/freedreno/vulkan/libvulkan_freedreno.so
 ninja -C "$MESA/build" -j2 install
 
 
-# Audit the exact uploaded baseline from the repository before emitting a new HAL.
-BASELINE_SO="$ROOT/vulkan.adreno.so"
-EXPECTED_BASELINE_SHA256="cb0b54491729a5d88d54872efe9669f061c10118380a9869659dd0ea650f2a16"
-[[ -s "$BASELINE_SO" ]] || die "User-uploaded original vulkan.adreno.so is missing"
-BASELINE_SHA256="$(sha256sum "$BASELINE_SO" | awk '{print $1}')"
-[[ "$BASELINE_SHA256" == "$EXPECTED_BASELINE_SHA256" ]] || die "Uploaded baseline SHA-256 mismatch: $BASELINE_SHA256"
-"$NDK_BIN/llvm-readelf" -h "$BASELINE_SO" | grep -q 'AArch64' || die "Uploaded baseline is not ELF AArch64"
-"$NDK_BIN/llvm-nm" -D --defined-only "$BASELINE_SO" | awk '{print $NF}' | grep -Fxq 'HMI' || die "Uploaded baseline does not export HMI"
-echo "USER_UPLOADED_BASELINE_AUDIT=PASS"
-echo "USER_BASELINE_SO_SHA256=$BASELINE_SHA256"
-echo "USER_BASELINE_SO_SIZE=$(stat -c %s "$BASELINE_SO")"
-"$NDK_BIN/llvm-readelf" -n "$BASELINE_SO" | grep -F 'Build ID' || true
 
-# Build only the Vulkan HAL shared object, with the real Android 15 Mapper4
-# implementation enabled. No Group 1 or Group 3 patches are applied.
-rm -rf "$MESA/build" "$WORK/install"
-meson setup "$MESA/build" "$MESA" \
-    --cross-file "$WORK/android-aarch64.txt" \
-    --native-file "$WORK/native.txt" \
-    --prefix "$WORK/install" \
-    -Dbuildtype=release \
-    -Dstrip=true \
-    -Dplatforms=android \
-    -Dplatform-sdk-version="$ANDROID_API" \
-    -Dandroid-stub=true \
-    -Dgallium-drivers= \
-    -Dvideo-codecs= \
-    -Dzstd=disabled \
-    -Dspirv-tools=disabled \
-    -Dbuild-tests=false \
-    -Dvulkan-drivers=freedreno \
-    -Dvulkan-beta=true \
-    -Dfreedreno-kmds=kgsl \
-    -Degl=disabled \
-    -Dandroid-libbacktrace=disabled
-grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja" || die "IMapper4 source was not compiled into the build graph"
-grep -q 'USE_IMAPPER4_METADATA_API' "$MESA/build/build.ninja" || die "USE_IMAPPER4_METADATA_API was not enabled"
-echo "GROUP2_MAPPER4_BUILD_GRAPH=PASS"
-ninja -C "$MESA/build" -j2 src/freedreno/vulkan/libvulkan_freedreno.so
-ninja -C "$MESA/build" -j2 install
-
-# Validate the produced HAL and its runtime dependencies.
+# Validate the generated Android Vulkan HAL ELF and runtime dependencies.
 LIB="$(find "$WORK/install" -type f -name 'libvulkan_freedreno.so' -print -quit)"
 [[ -n "$LIB" && -s "$LIB" ]] || die "libvulkan_freedreno.so was not installed"
 READELF="$NDK_BIN/llvm-readelf"
@@ -501,6 +473,9 @@ if ! "$READELF" -d "$LIB" | grep -Fq 'Shared library: [libc++.so]'; then
 fi
 echo "ANDROID_CXX_RUNTIME=PASS (platform libc++.so; no libc++_shared.so)"
 echo "ANDROID_HAL_SYMBOLS=PASS (HMI)"
+echo "ANDROID_DT_NEEDED_BEGIN"
+"$READELF" -d "$LIB" | grep 'Shared library' || true
+echo "ANDROID_DT_NEEDED_END"
 
 cp "$LIB" "$OUT/vulkan.adreno.so"
 cp "$LIB" "$OUT/libvulkan_freedreno.so"
@@ -523,7 +498,7 @@ Group 2 runtime modifications only:
   (4) HAL 0x124 Mapper4 four-plane FD mapping: all four plane FDs use native_handle FD0.
 Excluded: Group 1 P010 format recognition and MR !45721; Group 3 four-plane vk_android validation, scratch-array capacity, and FDL Y/UV metadata offset remapping.
 C++ runtime: platform libc++.so (std::__1 ABI); no libc++_shared.so dependency.
-The uploaded original .so is audited as the baseline reference; this output is rebuilt from the pinned Mesa source because source-level changes cannot be safely applied by editing ELF bytes.
+The uploaded original .so is SHA-256 audited as the reference baseline; the output is rebuilt from pinned Mesa source because source-level fixes cannot safely be applied by editing ELF bytes.
 Package: standalone Android Vulkan HAL payload, not a full KernelSU module.
 INFO
 (
@@ -532,3 +507,4 @@ INFO
 )
 echo "BUILD_RESULT=PASS"
 echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
+
