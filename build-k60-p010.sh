@@ -149,94 +149,136 @@ grep -q 'static_cast<ChromaSiting>(4)' "$MESA/src/util/u_gralloc/u_gralloc_imapp
 grep -q 'static_cast<ChromaSiting>(5)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
 
 # 3.3. Handle Qualcomm's P010_UBWC metadata representation.
-# QTI Mapper4 may expose HAL 0x124 as DRM_FORMAT_NV12 plus the QCOM DX
-# modifier bit. NV12 alone maps to 8-bit Vulkan, so resolve this specific
-# AHB format to Vulkan P010; preserve the full UBWC|DX modifier for Turnip.
+# HIDL Mapper4 reports HAL 0x124 as DRM_FORMAT_NV12 + QCOM_COMPRESSED|DX.
+# QCOM_TIGHT is the distinct TP10 packing and must NOT be treated as P010.
 python3 - "$MESA/src/vulkan/runtime/vk_android.c" "$MESA/src/freedreno/vulkan/tu_image.cc" <<'PY'
-import pathlib, sys
+import pathlib, re, sys
 
 vk_android = pathlib.Path(sys.argv[1])
 tu_image = pathlib.Path(sys.argv[2])
 
-def replace_once(data, old, new, label):
-    count = data.count(old)
-    if count != 1:
-        raise SystemExit(f"{label}: expected one anchor, found {count}: {old!r}")
-    return data.replace(old, new, 1)
+def include_define(path, define_name, define_line):
+    s = path.read_text(encoding="utf-8")
+    if define_name in s:
+        return s
+    anchor = '#include "drm-uapi/drm_fourcc.h"\n'
+    if s.count(anchor) != 1:
+        raise SystemExit(f"{path}: drm_fourcc include anchor mismatch")
+    s = s.replace(anchor, anchor + define_line + "\n", 1)
+    return s
 
-# Common Android AHB path: QCOM P010_UBWC is HAL format 0x124.
-s = vk_android.read_text(encoding="utf-8")
-s = replace_once(
-    s,
-    '#include "drm-uapi/drm_fourcc.h"\n',
-    '#include "drm-uapi/drm_fourcc.h"\n'
+# Vulkan common AHB format resolver: HAL 0x124 is explicitly P010_UBWC.
+s = include_define(
+    vk_android, "DRM_FORMAT_MOD_QCOM_DX",
     '#ifndef DRM_FORMAT_MOD_QCOM_DX\n'
     '#define DRM_FORMAT_MOD_QCOM_DX fourcc_mod_code(QCOM, 0x2)\n'
-    '#endif\n',
-    "vk_android QCOM DX definition",
+    '#endif\n'
+    '#ifndef DRM_FORMAT_MOD_QCOM_TIGHT\n'
+    '#define DRM_FORMAT_MOD_QCOM_TIGHT fourcc_mod_code(QCOM, 0x4)\n'
+    '#endif',
 )
 old = """case DRM_FORMAT_NV12:
       external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
       break;"""
 new = """case DRM_FORMAT_NV12:
-      /* Qualcomm HAL 0x124 is P010_UBWC. QTI Gralloc4 commonly reports
-       * it as NV12 + QCOM_DX (+ QCOM_COMPRESSED), not DRM_FORMAT_P010.
+      /* HAL 0x124 is P010_UBWC (16-bit samples, DX layout). Qualcomm
+       * encodes it as NV12 + QCOM_COMPRESSED|QCOM_DX in Mapper4 metadata.
+       * QCOM_TIGHT is TP10's distinct 3x10-bit packing, not P010.
        */
       if (desc.format == 0x124 ||
-          (info.modifier & DRM_FORMAT_MOD_QCOM_DX) == DRM_FORMAT_MOD_QCOM_DX) {
+          ((info.modifier & DRM_FORMAT_MOD_QCOM_DX) == DRM_FORMAT_MOD_QCOM_DX &&
+           (info.modifier & DRM_FORMAT_MOD_QCOM_TIGHT) != DRM_FORMAT_MOD_QCOM_TIGHT)) {
          external_format = VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
          if (desc.format == 0x124)
-            mesa_logi("QCOM P010_UBWC AHB resolved from HAL 0x124 / NV12 metadata");
+            mesa_logi("QCOM P010_UBWC HAL 0x124 mapped to Vulkan P010");
+      } else if ((info.modifier & DRM_FORMAT_MOD_QCOM_TIGHT) == DRM_FORMAT_MOD_QCOM_TIGHT) {
+         mesa_loge("QCOM TP10/TIGHT external format is not supported by this Turnip build");
+         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
       } else {
          external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
       }
       break;"""
-s = replace_once(s, old, new, "vk_android NV12/P010 mapping")
-vk_android.write_text(s, encoding="utf-8")
+if s.count(old)!=1:
+    raise SystemExit(f"vk_android NV12 case anchor mismatch: {s.count(old)}")
+s=s.replace(old,new,1)
+vk_android.write_text(s,encoding="utf-8")
 
-# Turnip explicit DRM modifier import: accept and preserve COMPRESSED | DX.
-s = tu_image.read_text(encoding="utf-8")
-s = replace_once(
-    s,
-    '#include "drm-uapi/drm_fourcc.h"\n',
-    '#include "drm-uapi/drm_fourcc.h"\n'
+# Turnip: preserve only the known compressed variants (plain UBWC and P010 DX).
+s = include_define(
+    tu_image, "DRM_FORMAT_MOD_QCOM_DX",
     '#ifndef DRM_FORMAT_MOD_QCOM_DX\n'
     '#define DRM_FORMAT_MOD_QCOM_DX fourcc_mod_code(QCOM, 0x2)\n'
-    '#endif\n',
-    "tu_image QCOM DX definition",
+    '#endif\n'
+    '#ifndef DRM_FORMAT_MOD_QCOM_TIGHT\n'
+    '#define DRM_FORMAT_MOD_QCOM_TIGHT fourcc_mod_code(QCOM, 0x4)\n'
+    '#endif',
 )
-s = replace_once(
-    s,
-    """if (mod_info->pDrmFormatModifiers[i] == DRM_FORMAT_MOD_QCOM_COMPRESSED)
-            modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;""",
-    """if ((mod_info->pDrmFormatModifiers[i] & DRM_FORMAT_MOD_QCOM_COMPRESSED) ==
-                DRM_FORMAT_MOD_QCOM_COMPRESSED)
-               modifier = mod_info->pDrmFormatModifiers[i];""",
-    "tu_image modifier-list QCOM compressed selection",
+# Modifier-list path. Mesa's pinned source may additionally guard UBWC with
+# !compression_disabled; support both source forms without dropping that guard.
+pattern = re.compile(
+    r'if\s*\(\s*mod_info->pDrmFormatModifiers\[i\]\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED'
+    r'(?:\s*&&\s*!compression_disabled)?\s*\)\s*'
+    r'modifier\s*=\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*;'
 )
-s = replace_once(
-    s,
-    """assert(modifier == DRM_FORMAT_MOD_LINEAR ||
-             modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED);""",
-    """assert(modifier == DRM_FORMAT_MOD_LINEAR ||
-             modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||
-             modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX));""",
-    "tu_image explicit QCOM modifier validation",
-)
-s = replace_once(
-    s,
-    "if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED)\n      assert(ubwc_enabled);",
-    "if ((modifier & DRM_FORMAT_MOD_QCOM_COMPRESSED) == DRM_FORMAT_MOD_QCOM_COMPRESSED)\n      assert(ubwc_enabled);",
-    "tu_image UBWC assertion",
-)
-tu_image.write_text(s, encoding="utf-8")
+m = list(pattern.finditer(s))
+if len(m)!=1:
+    raise SystemExit(f"tu_image modifier-list selector: expected one match, got {len(m)}")
+has_compression_disabled = "compression_disabled" in s
+guard = " && !compression_disabled" if has_compression_disabled else ""
+replacement = """const uint64_t candidate_modifier = mod_info->pDrmFormatModifiers[i];
+            if ((candidate_modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||
+                 candidate_modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))""" + guard + """)
+               modifier = candidate_modifier;"""
+s = pattern.sub(replacement,s,count=1)
 
+# Explicit modifier path: reject TP10/TIGHT instead of interpreting it as P010.
+explicit_pattern = re.compile(
+    r'assert\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_LINEAR\s*\|\|\s*'
+    r'modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*;'
+)
+m = list(explicit_pattern.finditer(s))
+if len(m)!=1:
+    raise SystemExit(f"tu_image explicit-modifier validator: expected one match, got {len(m)}")
+explicit_guard = """
+         if (modifier != DRM_FORMAT_MOD_LINEAR &&
+             modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED &&
+             modifier != (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))
+            return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);"""
+s = explicit_pattern.sub(explicit_guard,s,count=1)
+
+# Keep the original compression-control safety check while extending it to DX UBWC.
+s = re.sub(
+    r'assert\s*\(\s*modifier\s*!=\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\|\|\s*!compression_disabled\s*\)\s*;',
+    'assert((modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED && modifier != '
+    '(DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) || !compression_disabled);',
+    s,
+    count=1,
+)
+
+# Recognize any supported COMPRESSED variant as UBWC for layout setup.
+ubwc_pat = re.compile(
+    r'if\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*'
+    r'assert\s*\(\s*ubwc_enabled\s*\)\s*;'
+)
+m = list(ubwc_pat.finditer(s))
+if len(m)!=1:
+    raise SystemExit(f"tu_image UBWC gate: expected one match, got {len(m)}")
+s = ubwc_pat.sub(
+    'if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||\n'
+    '          modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))\n'
+    '         assert(ubwc_enabled);',
+    s,
+    count=1,
+)
+tu_image.write_text(s,encoding="utf-8")
 print("QCOM_P010_DX_AHB_MAPPING=PASS")
 print("TURNIP_UBWC_DX_MODIFIER=PASS")
+print("TP10_TIGHT_REJECTED=PASS")
 PY
 
-grep -q 'QCOM P010_UBWC AHB resolved' "$MESA/src/vulkan/runtime/vk_android.c" || die "QCOM P010 AHB mapping missing"
+grep -q 'QCOM P010_UBWC HAL 0x124 mapped to Vulkan P010' "$MESA/src/vulkan/runtime/vk_android.c" || die "QCOM P010 AHB mapping missing"
 grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
+grep -q 'TP10/TIGHT external format is not supported' "$MESA/src/vulkan/runtime/vk_android.c" || die "TP10/TIGHT safety check missing"
 
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
 git -C "$MESA" diff --check
@@ -384,6 +426,28 @@ CC="$NDK_BIN/aarch64-linux-android$ANDROID_API-clang"
 CXX="$NDK_BIN/aarch64-linux-android$ANDROID_API-clang++"
 [[ -x "$CC" && -x "$CXX" ]] || die "NDK API $ANDROID_API compiler not found"
 
+# Override host pkg-config's zlib with the Android NDK ARM64 sysroot library.
+NDK_SYSROOT="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+[[ -s "$NDK_SYSROOT/usr/include/zlib.h" ]] || die "NDK zlib headers missing"
+ZLIB_LIB="$(find -L "$NDK_SYSROOT/usr/lib/aarch64-linux-android" -name libz.so -print 2>/dev/null | sort -V | tail -n 1)"
+[[ -n "$ZLIB_LIB" && -s "$ZLIB_LIB" ]] || die "NDK ARM64 libz.so missing"
+ZLIB_LIB="$(readlink -f "$ZLIB_LIB")"
+ZLIB_LIBDIR="$(dirname "$ZLIB_LIB")"
+ZLIB_VERSION="$(sed -n 's/^#define ZLIB_VERSION "\\(.*\\)"/\\1/p' "$NDK_SYSROOT/usr/include/zlib.h" | head -n 1)"
+[[ -n "$ZLIB_VERSION" ]] || die "Could not parse NDK zlib version"
+cat > "$MAPPER_PCDIR/zlib.pc" <<PC
+prefix=$NDK_SYSROOT/usr
+libdir=$ZLIB_LIBDIR
+includedir=$NDK_SYSROOT/usr/include
+Name: zlib
+Description: Android NDK ARM64 zlib
+Version: $ZLIB_VERSION
+Libs: -L$ZLIB_LIBDIR -lz
+Cflags: -I$NDK_SYSROOT/usr/include
+PC
+pkg-config --modversion zlib | grep -Fxq "$ZLIB_VERSION" || die "Android zlib pkg-config override failed"
+echo "ANDROID_ZLIB_TARGET=$ZLIB_LIB"
+
 cat > "$WORK/android-aarch64.txt" <<CROSS
 [binaries]
 ar = '$NDK_BIN/llvm-ar'
@@ -431,6 +495,7 @@ meson setup "$MESA/build" "$MESA" \
     -Dvideo-codecs= \
     -Dzstd=disabled \
     -Dspirv-tools=disabled \
+    -Dbuild-tests=false \
     -Dvulkan-drivers=freedreno \
     -Dvulkan-beta=true \
     -Dfreedreno-kmds=kgsl \
@@ -439,7 +504,9 @@ meson setup "$MESA/build" "$MESA" \
 grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja" || die "IMapper4 source was not compiled into the build graph"
 grep -q 'USE_IMAPPER4_METADATA_API' "$MESA/build/build.ninja" || die "USE_IMAPPER4_METADATA_API was not enabled"
 echo "MESA_MAPPER4_BUILD_GRAPH=PASS"
-ninja -C "$MESA/build" -j2
+# Build only the deliverable Vulkan HAL target; Meson test() executables such
+# as fd5_layout otherwise enter the default build and are not part of the driver.
+ninja -C "$MESA/build" -j2 src/freedreno/vulkan/libvulkan_freedreno.so
 ninja -C "$MESA/build" -j2 install
 
 # 6. Validate the actual ELF, not merely a successful Meson exit code.
