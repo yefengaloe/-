@@ -37,10 +37,10 @@ jobs:
       - name: Upload standalone Group 2 driver
         uses: actions/upload-artifact@v4
         with:
-          name: K60-Turnip-Group2-Mesa27-Android15
+          name: K60-Turnip-Item3Only-Mesa27-Android15
           path: |
             out/vulkan.adreno.so
-            out/K60_Turnip_Group2_Mesa27.0_8e3d04e.zip
+            out/K60_Turnip_Item3Only_Mesa27.0_8e3d04e.zip
             out/build-info.txt
           if-no-files-found: error
           retention-days: 14
