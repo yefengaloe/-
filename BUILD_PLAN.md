@@ -25,7 +25,7 @@ The four logical DRM modifier planes all belong to the primary image allocation 
 ## Implemented code path
 
 1. HAL 0x124 is decoded as P010 UBWC using `DRM_FORMAT_NV12` plus `QCOM_COMPRESSED | QCOM_DX`.
-2. The QCOM Gralloc provider remains preferred for ordinary buffers. Only HAL `0x11f/0x124` basic-info and color-info queries are delegated to a separately created Mapper4 provider.
+2. Keep Mesa's upstream Android Gralloc provider order: CrOS, Mapper4, libdrm, QCOM legacy, fallback. When Mapper4 is available it remains the primary metadata provider for all AHardwareBuffers; HAL `0x124` receives the narrowly scoped four-plane FD0 handling directly inside the Mapper4 provider. Do not wrap Mapper4 inside QCOM or move QCOM ahead of Mapper4 globally.
 3. For HAL 0x124, Mapper4 metadata plane FD entries are all mapped to native-handle FD0. The generic Mapper4 `offset == 0` FD-switch heuristic is not used for this vendor-specific format.
 4. The common Vulkan Android layout helper permits the four-plane zero-offset signature only when HAL format, DRM fourcc, combined modifier, plane count, per-plane FDs and offset pattern all match. The four FDs must all equal native-handle FD0. Other disjoint/zero-offset layouts remain rejected.
 5. The AHB modifier-layout scratch array is four entries. The Vulkan P010 image itself remains two logical planes; `TU_MAX_PLANE_COUNT` and `tu_image.layout[3]` storage are not enlarged.
@@ -79,3 +79,8 @@ After staging this exact binary through a recoverable driver override and confir
 - `AHB_VK_SAMPLER_RESULT=0`
 
 Only after these pass should the next step be a controlled Bilibili Dolby Vision playback test with logcat capture. Preserve the known-good driver for rollback. Do not replace vendor files directly or treat the standalone artifact as an installable KernelSU module.
+
+
+## Regression correction for the next candidate
+
+The first device-tested candidate used an experimental QCOM-first provider order and a hybrid QCOM-to-Mapper4 wrapper. It passed the small P010 AHB import probe and stopped the Bilibili Dolby Vision soft reboot, but the user still observed System UI rendering failures (icons enlarge without completing the launch transition; Recents and Quick Settings render black). The global provider-order change is the leading suspect because it changes metadata lookup for ordinary AHardwareBuffers as well as video buffers. The next build restores Mesa's upstream Mapper4-first order and removes both experimental QCOM-first/hybrid patches. This revised source has not yet been rebuilt or device-tested; do not install the previous QCOM-first artifact for further UI validation.
