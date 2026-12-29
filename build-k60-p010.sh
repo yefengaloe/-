@@ -91,14 +91,44 @@ git -C "$MESA" apply --check --verbose "$PATCH"
 git -C "$MESA" apply --whitespace=nowarn "$PATCH"
 git -C "$MESA" diff --check
 
-# Fail closed if the expected hardware and Vulkan paths were not added.
-grep -q 'P010_Y' "$MESA/src/freedreno/fdl/fd6_format_table.c" || die "P010 Y-plane mapping missing"
-grep -q 'P010_UV' "$MESA/src/freedreno/fdl/fd6_format_table.c" || die "P010 UV-plane mapping missing"
-grep -Eq 'PIPE_FORMAT_X6R10_UNORM|PIPE_FORMAT_X6R10X6G10_UNORM' "$MESA/src/freedreno/vulkan/tu_clear_blit.cc" || die "P010 Vulkan copy/clear path missing"
-echo "P010-related upstream hunks in tu_clear_blit.cc:"
-grep -nE 'X6R10|P010|R3D_COPY' "$MESA/src/freedreno/vulkan/tu_clear_blit.cc" | head -40
-grep -q 'DRM_FORMAT_P010' "$MESA/src/vulkan/runtime/vk_android.c" || die "Android DRM P010 import path missing"
+# Validate the exact source set from MR !45721. Do not assert symbols in unrelated files.
+python3 - "$MESA" <<'PY'
+import pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[1])
+changed = set(subprocess.check_output(
+    ["git", "-C", str(root), "diff", "--name-only"], text=True
+).splitlines())
+required = {
+    "src/freedreno/ci/freedreno-a702-fails.txt",
+    "src/freedreno/vulkan/tu_clear_blit.cc",
+    "src/freedreno/fdl/freedreno_layout.h",
+    "src/freedreno/vulkan/tu_image.cc",
+    "src/freedreno/fdl/fd6_layout.c",
+    "src/freedreno/vulkan/tu_formats.cc",
+    "src/freedreno/fdl/fd6_format_table.c",
+    "src/freedreno/fdl/fd6_view.cc",
+}
+missing = sorted(required - changed)
+if missing:
+    raise SystemExit("MR !45721 changed-file validation failed; missing: " + ", ".join(missing))
+checks = {
+    "src/freedreno/fdl/fd6_format_table.c": ("P010_Y", "P010_UV"),
+    "src/freedreno/fdl/fd6_layout.c": ("PIPE_FORMAT_X6R10_UNORM",),
+    "src/freedreno/fdl/fd6_view.cc": ("PIPE_FORMAT_X6G10_X6B10X6R10_420_UNORM",),
+    "src/freedreno/fdl/freedreno_layout.h": ("fdl_format_is_r8g8",),
+    "src/freedreno/vulkan/tu_clear_blit.cc": ("is_3d_only_format", "R3D_COPY"),
+    "src/freedreno/vulkan/tu_formats.cc": ("supported_color = false",),
+    "src/freedreno/vulkan/tu_image.cc": ("fdl_format_is_r8g8",),
+}
+for rel, tokens in checks.items():
+    data = (root / rel).read_text(encoding="utf-8")
+    for token in tokens:
+        if token not in data:
+            raise SystemExit(f"MR !45721 content validation failed: {rel}: {token}")
+print("MR !45721 validation OK: all 8 expected changed files and P010 hardware/Vulkan handling markers are present.")
+PY
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
+git -C "$MESA" diff --check
 echo "PATCH_VALIDATION=PASS"
 git -C "$MESA" diff --stat
 git -C "$MESA" diff --name-only
