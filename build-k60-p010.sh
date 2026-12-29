@@ -185,9 +185,9 @@ new = """case DRM_FORMAT_NV12:
        * encodes it as NV12 + QCOM_COMPRESSED|QCOM_DX in Mapper4 metadata.
        * QCOM_TIGHT is TP10's distinct 3x10-bit packing, not P010.
        */
-      if (desc.format == 0x124 ||
-          ((info.modifier & DRM_FORMAT_MOD_QCOM_DX) == DRM_FORMAT_MOD_QCOM_DX &&
-           (info.modifier & DRM_FORMAT_MOD_QCOM_TIGHT) != DRM_FORMAT_MOD_QCOM_TIGHT)) {
+      if ((info.modifier & DRM_FORMAT_MOD_QCOM_TIGHT) != DRM_FORMAT_MOD_QCOM_TIGHT &&
+          (desc.format == 0x124 ||
+           (info.modifier & DRM_FORMAT_MOD_QCOM_DX) == DRM_FORMAT_MOD_QCOM_DX)) {
          external_format = VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
          if (desc.format == 0x124)
             mesa_logi("QCOM P010_UBWC HAL 0x124 mapped to Vulkan P010");
