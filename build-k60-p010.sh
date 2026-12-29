@@ -180,7 +180,11 @@ s = s.replace(old_struct, new_struct, 1)
 
 basic_anchor = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
 
-   if (gr4->mapper == nullptr)"""
+   if (gr4->mapper == nullptr)
+      return -EINVAL;
+
+   if (!hnd->handle)
+      return -EINVAL;"""
 basic_replacement = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
 
    /* Qualcomm's legacy provider remains authoritative for normal RGB/YUV
@@ -210,7 +214,11 @@ s = s.replace(basic_anchor, basic_replacement, 1)
 
 color_anchor = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
 
-   if (gr4->mapper == nullptr)"""
+   if (gr4->mapper == nullptr)
+      return -EINVAL;
+
+   if (!hnd->handle)
+      return -EINVAL;"""
 color_replacement = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
 
    if (!hnd || !hnd->handle)
@@ -505,6 +513,15 @@ grep -q 'qcom_fallback->ops.get_buffer_basic_info' "$MESA/src/util/u_gralloc/u_g
 grep -q 'trying Mapper4' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Mapper4 fallback on QCOM basic-info failure missing"
 grep -q 'mapper4_query_buffer_color_info' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Mapper4 color-info fallback path missing"
 grep -q 'mapper4_set_default_color_info' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Safe default color-info initialization missing"
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
+import pathlib, re, sys
+data = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+if re.search(r"if\s*\(gr4->mapper\s*==\s*nullptr\)\s*return\s+-EINVAL\s*;\s*return\s+-EINVAL\s*;", data):
+    raise SystemExit("MAPPER4_ORPHAN_RETURN_FAIL: unconditional -EINVAL remains after mapper null check")
+if data.count("if (gr4->mapper == nullptr)") != 2:
+    raise SystemExit("MAPPER4_NULL_GUARD_COUNT_FAIL")
+print("MAPPER4_NO_ORPHAN_RETURN=PASS")
+PY
 if grep -q 'QCOM color-info fallback for HAL' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp"; then die "Duplicate QCOM color-info query remains in raw Mapper4 helper"; fi
 if grep -q 'base.ops.get_front_rendering_usage = mapper4_get_front_rendering_usage' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp"; then die "Mapper4 FRONT_BUFFER behavior unexpectedly enabled"; fi
 echo "MAPPER4_HYBRID_DISPATCH_VALIDATION=PASS"
