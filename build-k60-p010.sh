@@ -379,6 +379,11 @@ cpp_ld = '$NDK_BIN/ld.lld'
 strip = '$NDK_BIN/llvm-strip'
 pkg-config = 'pkg-config'
 
+[built-in options]
+# System-loaded Vulkan HAL modules cannot rely on an app's private native
+# library search path. Statically link libc++ to avoid libc++_shared.so.
+cpp_link_args = ['-static-libstdc++']
+
 [host_machine]
 system = 'android'
 cpu_family = 'aarch64'
@@ -437,6 +442,10 @@ READELF="$NDK_BIN/llvm-readelf"
 # Android's loader resolves HAL_MODULE_INFO_SYM_AS_STR ("HMI") via dlsym().
 "$NDK_BIN/llvm-nm" -D --defined-only "$LIB" | awk '{print $NF}' | grep -Fxq 'HMI' || die "Android Vulkan HAL symbol HMI missing"
 "$READELF" -d "$LIB" | grep -q 'SONAME' || die "ELF SONAME missing"
+if "$READELF" -d "$LIB" | grep -Fq 'Shared library: [libc++_shared.so]'; then
+    die "HAL still depends on libc++_shared.so; refusing to emit an app-private C++ runtime dependency"
+fi
+echo "ANDROID_CXX_RUNTIME=PASS (libc++ statically linked; no libc++_shared.so dependency)"
 echo "ANDROID_HAL_SYMBOLS=PASS (HMI present; ICD vk_icdGetInstanceProcAddr intentionally not required)"
 
 cp "$LIB" "$OUT/vulkan.adreno.so"
@@ -457,6 +466,7 @@ Gralloc target: pinned Mesa 27.0 Android-stub baseline; no custom Mapper4 AIDL v
 Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
+C++ runtime: static libc++ via NDK; no libc++_shared.so dependency.
 Patch scope: Group 1 only — Qualcomm HAL 0x11f/0x124 P010 format recognition and Mesa MR !45721. Groups 2 and 3 are intentionally absent.
 Excluded: Android 15 Mapper4 AIDL v4 compatibility; HAL 0x124 four-plane FD0 remapping; four-plane layout validation and scratch-array expansion; FDL Y/UV metadata-offset remapping.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
