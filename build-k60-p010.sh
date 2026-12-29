@@ -387,6 +387,7 @@ export PKG_CONFIG_PATH="$MAPPER_PCDIR${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 echo "VNDK_MAPPER4_HEADERS=PASS"
 echo "VNDK_MAPPER4_LIBRARIES=PASS"
 echo "PLATFORM_CXX_ABI=std::__1 via patched NDK libc++ headers + VNDK libc++.so"
+echo "PLATFORM_VERBOSE_ABORT=libc++ header fallback (no unavailable platform symbol)"
 pkg-config --modversion android.hardware.graphics.mapper | grep -Fxq '4.0' || die "Mapper4 pkg-config dependency is not visible"
 
 # Patch Mesa's Android stub branch to probe the real Mapper4 pkg-config package.
@@ -456,6 +457,250 @@ check = p.read_text(encoding="utf-8")
 if "#define _LIBCPP_ABI_NAMESPACE __1" not in check:
     raise SystemExit("Platform libc++ ABI namespace patch validation failed")
 print("LIBCPP_PLATFORM_ABI_NAMESPACE=std::__1")
+PY
+
+# Android's platform libc++.so does not export the NDK-only verbose-abort
+# entry point in this VNDK snapshot. Tell libc++ headers to use their own
+# documented __builtin_abort fallback instead of referencing that symbol.
+LIBCPP_AVAILABILITY="$NDK_SYSROOT/usr/include/c++/v1/__availability"
+[[ -s "$LIBCPP_AVAILABILITY" ]] || die "NDK libc++ availability header missing"
+python3 - "$LIBCPP_AVAILABILITY" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+pattern = re.compile(r'(?m)^(\\s*#\\s*define\\s+_LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT\\s+)1(\\s*)
+ZLIB_LIB="$(find -L "$NDK_SYSROOT/usr/lib/aarch64-linux-android" -name libz.so -print 2>/dev/null | sort -V | tail -n 1)"
+[[ -n "$ZLIB_LIB" && -s "$ZLIB_LIB" ]] || die "NDK ARM64 libz.so missing"
+ZLIB_LIB="$(readlink -f "$ZLIB_LIB")"
+ZLIB_LIBDIR="$(dirname "$ZLIB_LIB")"
+ZLIB_VERSION="$(sed -n 's/^#define ZLIB_VERSION "\(.*\)"/\1/p' "$NDK_SYSROOT/usr/include/zlib.h" | head -n 1)"
+[[ -n "$ZLIB_VERSION" ]] || die "Could not parse NDK zlib version"
+cat > "$MAPPER_PCDIR/zlib.pc" <<PC
+prefix=$NDK_SYSROOT/usr
+libdir=$ZLIB_LIBDIR
+includedir=$NDK_SYSROOT/usr/include
+Name: zlib
+Description: Android NDK ARM64 zlib
+Version: $ZLIB_VERSION
+Libs: -L$ZLIB_LIBDIR -lz
+Cflags: -I$NDK_SYSROOT/usr/include
+PC
+pkg-config --modversion zlib | grep -Fxq "$ZLIB_VERSION" || die "Android zlib pkg-config override failed"
+echo "ANDROID_ZLIB_TARGET=$ZLIB_LIB"
+
+cat > "$WORK/android-aarch64.txt" <<CROSS
+[binaries]
+ar = '$NDK_BIN/llvm-ar'
+c = ['$CC']
+cpp = ['$CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-nostdlib++']
+c_ld = '$NDK_BIN/ld.lld'
+cpp_ld = '$NDK_BIN/ld.lld'
+strip = '$NDK_BIN/llvm-strip'
+pkg-config = 'pkg-config'
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'armv8'
+endian = 'little'
+CROSS
+
+cat > "$WORK/native.txt" <<'NATIVE'
+[binaries]
+c = ['cc']
+cpp = ['c++']
+
+[build_machine]
+system = 'linux'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'
+NATIVE
+
+# 5. Build Turnip with the Android 15 Mapper4 metadata provider.
+# android-stub=true remains enabled for non-Mapper Android dependencies, but
+# dep_android_mapper4 is explicitly discovered from the VNDK v34 pkg-config file.
+# Mapper5/GraphicBufferMapper remains disabled; this build targets HIDL Mapper4.
+rm -rf "$MESA/build" "$WORK/install"
+meson setup "$MESA/build" "$MESA" \
+    --cross-file "$WORK/android-aarch64.txt" \
+    --native-file "$WORK/native.txt" \
+    --prefix "$WORK/install" \
+    -Dbuildtype=release \
+    -Dstrip=true \
+    -Dplatforms=android \
+    -Dplatform-sdk-version="$ANDROID_API" \
+    -Dandroid-stub=true \
+    -Dgallium-drivers= \
+    -Dvideo-codecs= \
+    -Dzstd=disabled \
+    -Dspirv-tools=disabled \
+    -Dbuild-tests=false \
+    -Dvulkan-drivers=freedreno \
+    -Dvulkan-beta=true \
+    -Dfreedreno-kmds=kgsl \
+    -Degl=disabled \
+    -Dandroid-libbacktrace=disabled
+grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja" || die "IMapper4 source was not compiled into the build graph"
+grep -q 'USE_IMAPPER4_METADATA_API' "$MESA/build/build.ninja" || die "USE_IMAPPER4_METADATA_API was not enabled"
+echo "MESA_MAPPER4_BUILD_GRAPH=PASS"
+# Build only the deliverable Vulkan HAL target; Meson test() executables such
+# as fd5_layout otherwise enter the default build and are not part of the driver.
+ninja -C "$MESA/build" -j2 src/freedreno/vulkan/libvulkan_freedreno.so
+ninja -C "$MESA/build" -j2 install
+
+# 6. Validate the actual ELF, not merely a successful Meson exit code.
+LIB="$(find "$WORK/install" -type f -name 'libvulkan_freedreno.so' -print -quit)"
+[[ -n "$LIB" && -s "$LIB" ]] || die "libvulkan_freedreno.so was not installed"
+READELF="$NDK_BIN/llvm-readelf"
+"$READELF" -h "$LIB" | grep -q 'AArch64' || die "Output is not ELF AArch64"
+# Android platform builds are Vulkan HAL modules, not desktop Vulkan ICDs.
+# Android's loader resolves HAL_MODULE_INFO_SYM_AS_STR ("HMI") via dlsym().
+"$NDK_BIN/llvm-nm" -D --defined-only "$LIB" | awk '{print $NF}' | grep -Fxq 'HMI' || die "Android Vulkan HAL symbol HMI missing"
+"$READELF" -d "$LIB" | grep -q 'SONAME' || die "ELF SONAME missing"
+echo "ANDROID_HAL_SYMBOLS=PASS (HMI present; ICD vk_icdGetInstanceProcAddr intentionally not required)"
+
+cp "$LIB" "$OUT/vulkan.adreno.so"
+cp "$LIB" "$OUT/libvulkan_freedreno.so"
+cat > "$OUT/build-info.txt" <<INFO
+Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
+Android target API: $ANDROID_API
+ABI: arm64-v8a (AArch64)
+Kernel backend: KGSL
+Gralloc target: Android 15 VNDK v34 IMapper4/Gralloc4 metadata provider; platform C++ ABI std::__1; platform libc++.so.
+Mesa commit: $ACTUAL
+Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
+NDK: $NDK_VERSION
+ELF validation: AArch64 + Android HAL HMI + SONAME passed; IMapper4 build graph enabled
+Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
+INFO
+(
+  cd "$OUT"
+  zip -9 -q "K60_Turnip_P010_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
+)
+echo "BUILD_RESULT=PASS"
+echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
+)
+matches = list(pattern.finditer(s))
+if len(matches) != 1:
+    raise SystemExit(f"Expected one verbose-abort availability definition, found {len(matches)}")
+s = pattern.sub(r'\\g<1>0\\2', s, count=1)
+p.write_text(s, encoding="utf-8")
+if not re.search(r'(?m)^\\s*#\\s*define\\s+_LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT\\s+0\\s*
+ZLIB_LIB="$(find -L "$NDK_SYSROOT/usr/lib/aarch64-linux-android" -name libz.so -print 2>/dev/null | sort -V | tail -n 1)"
+[[ -n "$ZLIB_LIB" && -s "$ZLIB_LIB" ]] || die "NDK ARM64 libz.so missing"
+ZLIB_LIB="$(readlink -f "$ZLIB_LIB")"
+ZLIB_LIBDIR="$(dirname "$ZLIB_LIB")"
+ZLIB_VERSION="$(sed -n 's/^#define ZLIB_VERSION "\(.*\)"/\1/p' "$NDK_SYSROOT/usr/include/zlib.h" | head -n 1)"
+[[ -n "$ZLIB_VERSION" ]] || die "Could not parse NDK zlib version"
+cat > "$MAPPER_PCDIR/zlib.pc" <<PC
+prefix=$NDK_SYSROOT/usr
+libdir=$ZLIB_LIBDIR
+includedir=$NDK_SYSROOT/usr/include
+Name: zlib
+Description: Android NDK ARM64 zlib
+Version: $ZLIB_VERSION
+Libs: -L$ZLIB_LIBDIR -lz
+Cflags: -I$NDK_SYSROOT/usr/include
+PC
+pkg-config --modversion zlib | grep -Fxq "$ZLIB_VERSION" || die "Android zlib pkg-config override failed"
+echo "ANDROID_ZLIB_TARGET=$ZLIB_LIB"
+
+cat > "$WORK/android-aarch64.txt" <<CROSS
+[binaries]
+ar = '$NDK_BIN/llvm-ar'
+c = ['$CC']
+cpp = ['$CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-nostdlib++']
+c_ld = '$NDK_BIN/ld.lld'
+cpp_ld = '$NDK_BIN/ld.lld'
+strip = '$NDK_BIN/llvm-strip'
+pkg-config = 'pkg-config'
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'armv8'
+endian = 'little'
+CROSS
+
+cat > "$WORK/native.txt" <<'NATIVE'
+[binaries]
+c = ['cc']
+cpp = ['c++']
+
+[build_machine]
+system = 'linux'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'
+NATIVE
+
+# 5. Build Turnip with the Android 15 Mapper4 metadata provider.
+# android-stub=true remains enabled for non-Mapper Android dependencies, but
+# dep_android_mapper4 is explicitly discovered from the VNDK v34 pkg-config file.
+# Mapper5/GraphicBufferMapper remains disabled; this build targets HIDL Mapper4.
+rm -rf "$MESA/build" "$WORK/install"
+meson setup "$MESA/build" "$MESA" \
+    --cross-file "$WORK/android-aarch64.txt" \
+    --native-file "$WORK/native.txt" \
+    --prefix "$WORK/install" \
+    -Dbuildtype=release \
+    -Dstrip=true \
+    -Dplatforms=android \
+    -Dplatform-sdk-version="$ANDROID_API" \
+    -Dandroid-stub=true \
+    -Dgallium-drivers= \
+    -Dvideo-codecs= \
+    -Dzstd=disabled \
+    -Dspirv-tools=disabled \
+    -Dbuild-tests=false \
+    -Dvulkan-drivers=freedreno \
+    -Dvulkan-beta=true \
+    -Dfreedreno-kmds=kgsl \
+    -Degl=disabled \
+    -Dandroid-libbacktrace=disabled
+grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja" || die "IMapper4 source was not compiled into the build graph"
+grep -q 'USE_IMAPPER4_METADATA_API' "$MESA/build/build.ninja" || die "USE_IMAPPER4_METADATA_API was not enabled"
+echo "MESA_MAPPER4_BUILD_GRAPH=PASS"
+# Build only the deliverable Vulkan HAL target; Meson test() executables such
+# as fd5_layout otherwise enter the default build and are not part of the driver.
+ninja -C "$MESA/build" -j2 src/freedreno/vulkan/libvulkan_freedreno.so
+ninja -C "$MESA/build" -j2 install
+
+# 6. Validate the actual ELF, not merely a successful Meson exit code.
+LIB="$(find "$WORK/install" -type f -name 'libvulkan_freedreno.so' -print -quit)"
+[[ -n "$LIB" && -s "$LIB" ]] || die "libvulkan_freedreno.so was not installed"
+READELF="$NDK_BIN/llvm-readelf"
+"$READELF" -h "$LIB" | grep -q 'AArch64' || die "Output is not ELF AArch64"
+# Android platform builds are Vulkan HAL modules, not desktop Vulkan ICDs.
+# Android's loader resolves HAL_MODULE_INFO_SYM_AS_STR ("HMI") via dlsym().
+"$NDK_BIN/llvm-nm" -D --defined-only "$LIB" | awk '{print $NF}' | grep -Fxq 'HMI' || die "Android Vulkan HAL symbol HMI missing"
+"$READELF" -d "$LIB" | grep -q 'SONAME' || die "ELF SONAME missing"
+echo "ANDROID_HAL_SYMBOLS=PASS (HMI present; ICD vk_icdGetInstanceProcAddr intentionally not required)"
+
+cp "$LIB" "$OUT/vulkan.adreno.so"
+cp "$LIB" "$OUT/libvulkan_freedreno.so"
+cat > "$OUT/build-info.txt" <<INFO
+Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
+Android target API: $ANDROID_API
+ABI: arm64-v8a (AArch64)
+Kernel backend: KGSL
+Gralloc target: Android 15 VNDK v34 IMapper4/Gralloc4 metadata provider; platform C++ ABI std::__1; platform libc++.so.
+Mesa commit: $ACTUAL
+Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
+NDK: $NDK_VERSION
+ELF validation: AArch64 + Android HAL HMI + SONAME passed; IMapper4 build graph enabled
+Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
+INFO
+(
+  cd "$OUT"
+  zip -9 -q "K60_Turnip_P010_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
+)
+echo "BUILD_RESULT=PASS"
+echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
+, s):
+    raise SystemExit("Verbose-abort fallback configuration validation failed")
+print("LIBCPP_VERBOSE_ABORT_FALLBACK=__builtin_abort")
 PY
 
 [[ -s "$NDK_SYSROOT/usr/include/zlib.h" ]] || die "NDK zlib headers missing"
