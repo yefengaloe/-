@@ -128,7 +128,7 @@ int main()
              status, fourcc);
    }
 
-   encoded.clear();
+   encoded.resize(0);
    uint64_t modifier = 0;
    error = get_metadata(mapper, handle,
       android::gralloc4::MetadataType_PixelFormatModifier, &encoded);
@@ -139,7 +139,7 @@ int main()
              status, modifier);
    }
 
-   encoded.clear();
+   encoded.resize(0);
    uint64_t allocation_size = 0;
    error = get_metadata(mapper, handle,
       android::gralloc4::MetadataType_AllocationSize, &encoded);
@@ -150,7 +150,7 @@ int main()
              status, allocation_size);
    }
 
-   encoded.clear();
+   encoded.resize(0);
    error = get_metadata(mapper, handle,
       android::gralloc4::MetadataType_PlaneLayouts, &encoded);
    printf("MAPPER4_PLANE_LAYOUTS_GET_ERROR=%d\n", static_cast<int>(error));
