@@ -154,6 +154,126 @@ p.write_text(s, encoding="utf-8")
 print("ITEM3_CHROMA_SITING_RUNTIME_SUPPORT=EXCLUDED")
 PY
 
+# Item 3 excluded; isolate the real Mapper4 service to QCOM HAL 0x124 only.
+# The upstream AUTO provider order prefers IMapper4 globally. That changes
+# metadata decoding for every RGB/YUV buffer when the service is present.
+# Keep the known-good Qualcomm perform() path for all non-0x124 allocations,
+# while querying IMapper4 only for the K60 P010_UBWC allocation that requires
+# four-plane QTI metadata. Do not advertise Mapper4 FRONT_BUFFER usage globally.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+
+old_struct = """struct gralloc4 {
+   struct u_gralloc base;
+   android::sp<IMapper> mapper;
+};"""
+new_struct = """struct gralloc4 {
+   struct u_gralloc base;
+   android::sp<IMapper> mapper;
+   struct u_gralloc *qcom_fallback;
+};"""
+if s.count(old_struct) != 1:
+    raise SystemExit(f"Mapper4 provider struct anchor mismatch: {s.count(old_struct)}")
+s = s.replace(old_struct, new_struct, 1)
+
+basic_anchor = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
+
+   if (gr4->mapper == nullptr)"""
+basic_replacement = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
+
+   /* Qualcomm's legacy provider remains authoritative for normal RGB/YUV
+    * buffers. Use IMapper4 only for the device-observed P010_UBWC format.
+    */
+   if (hnd->hal_format != 0x124) {
+      if (!gr4->qcom_fallback)
+         return -EINVAL;
+      return gr4->qcom_fallback->ops.get_buffer_basic_info(
+         gr4->qcom_fallback, hnd, out);
+   }
+
+   if (gr4->mapper == nullptr)"""
+if s.count(basic_anchor) != 1:
+    raise SystemExit(f"Mapper4 basic-info dispatch anchor mismatch: {s.count(basic_anchor)}")
+s = s.replace(basic_anchor, basic_replacement, 1)
+
+color_anchor = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
+
+   if (gr4->mapper == nullptr)"""
+color_replacement = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
+
+   /* Match the legacy QCOM provider's default color metadata for all
+    * non-P010_UBWC buffers. Mapper4 color metadata is only needed for 0x124.
+    */
+   if (hnd->hal_format != 0x124) {
+      *out = (struct u_gralloc_buffer_color_info) {
+         .yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601,
+         .sample_range = __DRI_YUV_NARROW_RANGE,
+         .horizontal_siting = __DRI_YUV_CHROMA_SITING_0_5,
+         .vertical_siting = __DRI_YUV_CHROMA_SITING_0_5,
+      };
+      return 0;
+   }
+
+   if (gr4->mapper == nullptr)"""
+if s.count(color_anchor) != 1:
+    raise SystemExit(f"Mapper4 color-info dispatch anchor mismatch: {s.count(color_anchor)}")
+s = s.replace(color_anchor, color_replacement, 1)
+
+destroy_old = """   gralloc4 *gr = (gralloc4 *)gralloc;
+   delete gr;
+
+   return 0;"""
+destroy_new = """   gralloc4 *gr = (gralloc4 *)gralloc;
+   if (gr->qcom_fallback)
+      gr->qcom_fallback->ops.destroy(gr->qcom_fallback);
+   delete gr;
+
+   return 0;"""
+if s.count(destroy_old) != 1:
+    raise SystemExit(f"Mapper4 destroy anchor mismatch: {s.count(destroy_old)}")
+s = s.replace(destroy_old, destroy_new, 1)
+
+create_old = """   auto mapper = IMapper::getService();
+   if (!mapper)
+      return NULL;
+
+   auto gr = new gralloc4;
+   gr->mapper = mapper;
+   gr->base.ops.get_buffer_basic_info = mapper4_get_buffer_basic_info;
+   gr->base.ops.get_buffer_color_info = mapper4_get_buffer_color_info;
+   gr->base.ops.get_front_rendering_usage = mapper4_get_front_rendering_usage;
+   gr->base.ops.destroy = destroy;"""
+create_new = """   auto mapper = IMapper::getService();
+   if (!mapper)
+      return NULL;
+
+   /* Require the legacy QCOM implementation as the default per-buffer path.
+    * If it is unavailable, decline this composite provider so AUTO can try
+    * the normal QCOM/libdrm/fallback providers in their usual order.
+    */
+   struct u_gralloc *qcom = u_gralloc_qcom_create();
+   if (!qcom)
+      return NULL;
+
+   auto gr = new gralloc4;
+   gr->mapper = mapper;
+   gr->qcom_fallback = qcom;
+   gr->base.ops.get_buffer_basic_info = mapper4_get_buffer_basic_info;
+   gr->base.ops.get_buffer_color_info = mapper4_get_buffer_color_info;
+   /* Deliberately leave get_front_rendering_usage unset, matching QCOM. */
+   gr->base.ops.destroy = destroy;"""
+if s.count(create_old) != 1:
+    raise SystemExit(f"Mapper4 create anchor mismatch: {s.count(create_old)}")
+s = s.replace(create_old, create_new, 1)
+
+p.write_text(s, encoding="utf-8")
+print("MAPPER4_HYBRID_QCOM_NON_0124=PASS")
+print("MAPPER4_ONLY_FOR_HAL_0124=PASS")
+print("MAPPER4_FRONT_BUFFER_USAGE_DISABLED=PASS")
+PY
+
 # 3.3. Handle Qualcomm's P010_UBWC metadata representation.
 # HIDL Mapper4 reports HAL 0x124 as DRM_FORMAT_NV12 + QCOM_COMPRESSED|DX.
 # QCOM_TIGHT is the distinct TP10 packing and must NOT be treated as P010.
@@ -315,6 +435,11 @@ grep -q 'TP10/TIGHT external format is not supported' "$MESA/src/vulkan/runtime/
 
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
 grep -q '#if ANDROID_API_LEVEL >= 36' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Item 3 exclusion guard missing"
+grep -q 'hnd->hal_format != 0x124' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Hybrid Mapper4 format dispatch missing"
+grep -q 'u_gralloc_qcom_create()' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "QCOM fallback creation missing"
+grep -q 'qcom_fallback->ops.get_buffer_basic_info' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "QCOM per-buffer delegation missing"
+if grep -q 'base.ops.get_front_rendering_usage = mapper4_get_front_rendering_usage' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp"; then die "Mapper4 FRONT_BUFFER behavior unexpectedly enabled"; fi
+echo "MAPPER4_HYBRID_DISPATCH_VALIDATION=PASS"
 echo "ITEM3_EXCLUSION_VALIDATION=PASS"
 
 # 3.34. Qualcomm HAL 0x124 has four logical DRM planes inside FD0.
@@ -787,6 +912,7 @@ Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled
 Enabled patches: (1) QCOM HAL 0x11f/0x124 P010 mapping; (2) Mesa MR !45721; (4) HAL 0x124 four-plane FD0 remap; (5) exact four-plane layout validation and modifier scratch capacity; (6) FDL Y/UV metadata-offset remap.
+Mapper4 policy: hybrid provider. HAL 0x124 uses Mapper4 metadata; every other HAL format delegates basic-info to Qualcomm perform(). Non-0x124 color metadata uses legacy default values; Mapper4 FRONT_BUFFER usage is disabled.
 Excluded patch (3): COSITED_VERTICAL/COSITED_BOTH ChromaSiting handling is disabled for this API-35 build and falls through to Mesa default behavior.
 QCOM HAL 0x124: four logical modifier planes map to the primary image DMA-BUF; FD1 remains private Gralloc metadata; FDL metadata/data offsets are reconstructed from QTI plane pairs.
 Original uploaded baseline SHA-256: $BASELINE_SHA256
@@ -795,7 +921,7 @@ Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone
 INFO
 (
   cd "$OUT"
-  zip -9 -q "K60_Turnip_FiveItems_NoItem3_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
+  zip -9 -q "K60_Turnip_FiveItems_HybridMapper4_NoItem3_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
 )
 echo "BUILD_RESULT=PASS"
 echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
