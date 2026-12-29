@@ -1,11 +1,23 @@
 #include <android/hardware_buffer.h>
-#include <vndk/hardware_buffer.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+/* native_handle_t ABI view; AHardwareBuffer_getNativeHandle is VNDK-only,
+ * so resolve it dynamically instead of linking against a private API.
+ */
+struct native_handle_view {
+    int version;
+    int numFds;
+    int numInts;
+    int data[];
+};
+typedef const struct native_handle_view *(*get_native_handle_fn)(
+    const AHardwareBuffer *);
 
 static void inspect_fd(const char *tag, int fd)
 {
@@ -66,9 +78,25 @@ int main(void)
            actual.width, actual.height, actual.layers, actual.format,
            actual.stride, (unsigned long long)actual.usage);
 
-    const native_handle_t *handle = AHardwareBuffer_getNativeHandle(buffer);
+    void *nativewindow = dlopen("libnativewindow.so", RTLD_NOW | RTLD_LOCAL);
+    if (!nativewindow)
+        nativewindow = dlopen("libandroid.so", RTLD_NOW | RTLD_LOCAL);
+    get_native_handle_fn get_handle = nativewindow
+        ? (get_native_handle_fn)dlsym(nativewindow, "AHardwareBuffer_getNativeHandle")
+        : NULL;
+    printf("AHB_NATIVE_HANDLE_API=%s\n", get_handle ? "AVAILABLE" : "MISSING");
+    if (!get_handle) {
+        printf("AHB_NATIVE_HANDLE_DLSYM_ERROR=%s\n", dlerror() ? dlerror() : "unknown");
+        if (nativewindow)
+            dlclose(nativewindow);
+        AHardwareBuffer_release(buffer);
+        return 0;
+    }
+
+    const struct native_handle_view *handle = get_handle(buffer);
     if (!handle) {
         printf("AHB_NATIVE_HANDLE=NULL\n");
+        dlclose(nativewindow);
         AHardwareBuffer_release(buffer);
         return 2;
     }
@@ -106,6 +134,7 @@ int main(void)
         }
     }
 
+    dlclose(nativewindow);
     AHardwareBuffer_release(buffer);
     printf("K60_AHB_HANDLE_PROBE_DONE=1\n");
     return 0;
