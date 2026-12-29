@@ -2,7 +2,7 @@ name: K60 Turnip P010 Android build
 
 on:
   push:
-    branches: [main]
+    branches: [main, qcom-p010-layout-normalize]
     paths:
       - "build-k60-p010.sh"
       - ".github/workflows/k60-p010.yml"
