@@ -25,6 +25,7 @@ command -v zip >/dev/null || die "zip missing"
 command -v meson >/dev/null || die "meson missing"
 command -v ninja >/dev/null || die "ninja missing"
 command -v glslangValidator >/dev/null || die "glslangValidator missing"
+command -v patchelf >/dev/null || die "patchelf missing"
 
 # 1. Fetch exactly the Mesa commit currently used by the device's driver.
 MESA="$WORK/mesa"
@@ -903,6 +904,14 @@ echo "ANDROID_HAL_SYMBOLS=PASS (HMI present; ICD vk_icdGetInstanceProcAddr inten
 
 cp "$LIB" "$OUT/vulkan.adreno.so"
 cp "$LIB" "$OUT/libvulkan_freedreno.so"
+
+# Android's Vulkan HAL loader expects the module's DT_SONAME to match the
+# hardware module filename (vulkan.<ro.hardware.vulkan>.so). The Mesa build
+# target is named libvulkan_freedreno.so, so patch only the installed HAL copy.
+patchelf --set-soname vulkan.adreno.so "$OUT/vulkan.adreno.so"
+ACTUAL_SONAME="$("$READELF" -d "$OUT/vulkan.adreno.so" | sed -n 's/.*Library soname: \\[(.*)\\]/\\1/p')"
+[[ "$ACTUAL_SONAME" == "vulkan.adreno.so" ]] || die "Android HAL SONAME mismatch: $ACTUAL_SONAME"
+echo "ANDROID_HAL_SONAME=PASS ($ACTUAL_SONAME)"
 cat > "$OUT/build-info.txt" <<INFO
 Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
@@ -912,7 +921,7 @@ Gralloc target: Android 15 VNDK v34 IMapper4/Gralloc4 metadata provider; platfor
 Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
-ELF validation: AArch64 + Android HAL HMI + SONAME passed; IMapper4 build graph enabled
+ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled
 QCOM HAL 0x124: four logical modifier planes map to the primary image DMA-BUF; FD1 remains private Gralloc metadata; FDL metadata/data offsets are reconstructed from QTI plane pairs.
 Logical P010 plane count remains 2; AHB modifier-layout scratch capacity is 4.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
