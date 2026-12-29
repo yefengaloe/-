@@ -189,14 +189,21 @@ basic_replacement = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
    if (!hnd || !hnd->handle)
       return -EINVAL;
 
-   if (hnd->hal_format != 0x124) {
-      if (!gr4->qcom_fallback)
-         return -EINVAL;
-      return gr4->qcom_fallback->ops.get_buffer_basic_info(
-         gr4->qcom_fallback, hnd, out);
+   if (hnd->hal_format != 0x124 && gr4->qcom_fallback) {
+      struct u_gralloc_buffer_basic_info qcom_info = {};
+      int qcom_ret = gr4->qcom_fallback->ops.get_buffer_basic_info(
+         gr4->qcom_fallback, hnd, &qcom_info);
+      if (qcom_ret == 0) {
+         *out = qcom_info;
+         return 0;
+      }
+      mesa_logi("K60 hybrid: QCOM basic-info failed for HAL 0x%x (%d); trying Mapper4",
+                hnd->hal_format, qcom_ret);
    }
 
-   if (gr4->mapper == nullptr)"""
+   *out = {};
+   if (gr4->mapper == nullptr)
+      return -EINVAL;"""
 if s.count(basic_anchor) != 2:
     raise SystemExit(f"Expected basic-info and color-info anchors before replacement; found {s.count(basic_anchor)}")
 s = s.replace(basic_anchor, basic_replacement, 1)
@@ -212,17 +219,87 @@ color_replacement = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
    if (!hnd || !hnd->handle)
       return -EINVAL;
 
-   if (hnd->hal_format != 0x124) {
+   if (hnd->hal_format != 0x124 && gr4->qcom_fallback) {
+      struct u_gralloc_buffer_basic_info qcom_info = {};
+      int qcom_ret = gr4->qcom_fallback->ops.get_buffer_basic_info(
+         gr4->qcom_fallback, hnd, &qcom_info);
+      if (qcom_ret == 0) {
+         out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601;
+         out->sample_range = __DRI_YUV_NARROW_RANGE;
+         out->horizontal_siting = __DRI_YUV_CHROMA_SITING_0_5;
+         out->vertical_siting = __DRI_YUV_CHROMA_SITING_0_5;
+         return 0;
+      }
+      mesa_logi("K60 hybrid: QCOM color-info fallback for HAL 0x%x after basic-info error %d",
+                hnd->hal_format, qcom_ret);
+   }
+
+   if (gr4->mapper == nullptr) {
       out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601;
       out->sample_range = __DRI_YUV_NARROW_RANGE;
       out->horizontal_siting = __DRI_YUV_CHROMA_SITING_0_5;
       out->vertical_siting = __DRI_YUV_CHROMA_SITING_0_5;
       return 0;
-   }
-
-   if (gr4->mapper == nullptr)"""
+   }"""
 if s.count(color_anchor) != 1:
     raise SystemExit(f"Mapper4 color-info dispatch anchor mismatch: {s.count(color_anchor)}")
+
+old_color_decl = """static int
+mapper4_get_buffer_color_info(struct u_gralloc *gralloc,"""
+new_color_decl = """static int
+mapper4_query_buffer_color_info(struct u_gralloc *gralloc,"""
+if s.count(old_color_decl) != 1:
+    raise SystemExit(f"Expected one Mapper4 color function declaration, found {s.count(old_color_decl)}")
+s = s.replace(old_color_decl, new_color_decl, 1)
+
+front_anchor = """static int
+mapper4_get_front_rendering_usage(struct u_gralloc *gralloc,"""
+color_wrapper = """static void
+mapper4_set_default_color_info(struct u_gralloc_buffer_color_info *out)
+{
+   out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601;
+   out->sample_range = __DRI_YUV_NARROW_RANGE;
+   out->horizontal_siting = __DRI_YUV_CHROMA_SITING_0_5;
+   out->vertical_siting = __DRI_YUV_CHROMA_SITING_0_5;
+}
+
+static int
+mapper4_get_buffer_color_info(struct u_gralloc *gralloc,
+                              struct u_gralloc_buffer_handle *hnd,
+                              struct u_gralloc_buffer_color_info *out)
+{
+   gralloc4 *gr4 = (gralloc4 *)gralloc;
+   bool use_mapper4 = hnd && hnd->hal_format == 0x124;
+
+   if (!hnd || !hnd->handle) {
+      mapper4_set_default_color_info(out);
+      return 0;
+   }
+
+   if (!use_mapper4 && gr4->qcom_fallback) {
+      struct u_gralloc_buffer_basic_info qcom_info = {};
+      int qcom_ret = gr4->qcom_fallback->ops.get_buffer_basic_info(
+         gr4->qcom_fallback, hnd, &qcom_info);
+      use_mapper4 = qcom_ret != 0;
+   }
+
+   mapper4_set_default_color_info(out);
+   if (!use_mapper4 || gr4->mapper == nullptr)
+      return 0;
+
+   int ret = mapper4_query_buffer_color_info(gralloc, hnd, out);
+   if (ret != 0) {
+      mesa_logi("K60 hybrid: Mapper4 color-info unavailable for HAL 0x%x (%d); using defaults",
+                hnd->hal_format, ret);
+      mapper4_set_default_color_info(out);
+   }
+   return 0;
+}
+
+"""
+if s.count(front_anchor) != 1:
+    raise SystemExit("Front-buffer callback insertion anchor mismatch")
+s = s.replace(front_anchor, color_wrapper + front_anchor, 1)
 s = s.replace(color_anchor, color_replacement, 1)
 
 destroy_old = """   gralloc4 *gr = (struct gralloc4 *)gralloc;
@@ -443,6 +520,9 @@ grep -q '#if ANDROID_API_LEVEL >= 36' "$MESA/src/util/u_gralloc/u_gralloc_imappe
 grep -q 'hnd->hal_format != 0x124' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Hybrid Mapper4 format dispatch missing"
 grep -q 'u_gralloc_qcom_create()' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "QCOM fallback creation missing"
 grep -q 'qcom_fallback->ops.get_buffer_basic_info' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "QCOM per-buffer delegation missing"
+grep -q 'trying Mapper4' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Mapper4 fallback on QCOM basic-info failure missing"
+grep -q 'mapper4_query_buffer_color_info' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Mapper4 color-info fallback path missing"
+grep -q 'mapper4_set_default_color_info' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Safe default color-info initialization missing"
 if grep -q 'base.ops.get_front_rendering_usage = mapper4_get_front_rendering_usage' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp"; then die "Mapper4 FRONT_BUFFER behavior unexpectedly enabled"; fi
 echo "MAPPER4_HYBRID_DISPATCH_VALIDATION=PASS"
 echo "ITEM3_EXCLUSION_VALIDATION=PASS"
@@ -917,7 +997,7 @@ Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled
 Enabled patches: (1) QCOM HAL 0x11f/0x124 P010 mapping; (2) Mesa MR !45721; (4) HAL 0x124 four-plane FD0 remap; (5) exact four-plane layout validation and modifier scratch capacity; (6) FDL Y/UV metadata-offset remap.
-Mapper4 policy: hybrid provider. HAL 0x124 uses Mapper4 metadata; every other HAL format delegates basic-info to Qualcomm perform(). Non-0x124 color metadata uses legacy default values; Mapper4 FRONT_BUFFER usage is disabled.
+Mapper4 policy: QCOM-first composite provider. HAL 0x124 always uses Mapper4; other formats use QCOM basic-info when successful and fall back to Mapper4 on QCOM failure. Color metadata follows the same policy with safe defaults if Mapper4 metadata is unavailable. Mapper4 FRONT_BUFFER usage remains disabled for this isolation candidate.
 Excluded patch (3): COSITED_VERTICAL/COSITED_BOTH ChromaSiting handling is disabled for this API-35 build and falls through to Mesa default behavior.
 QCOM HAL 0x124: four logical modifier planes map to the primary image DMA-BUF; FD1 remains private Gralloc metadata; FDL metadata/data offsets are reconstructed from QTI plane pairs.
 Original uploaded baseline SHA-256: $BASELINE_SHA256
@@ -926,7 +1006,7 @@ Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone
 INFO
 (
   cd "$OUT"
-  zip -9 -q "K60_Turnip_FiveItems_HybridMapper4_NoItem3_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
+  zip -9 -q "K60_Turnip_FiveItems_HybridMapper4_QCOMFallback_NoItem3_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
 )
 echo "BUILD_RESULT=PASS"
 echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
