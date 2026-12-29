@@ -9,6 +9,8 @@ MESA_REF="8e3d04e2f43534626f4da7ebb71e363e4bc3071c"
 P010_MR_PATCH="https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45721.patch"
 NDK_VERSION="r28c"
 ANDROID_API="35"
+VNDK_TAG="android-15.0.0_r27"
+VNDK_ARCHIVE_URL="https://android.googlesource.com/platform/prebuilts/vndk/v34/+archive/refs/tags/$VNDK_TAG/arm64.tar.gz"
 mkdir -p "$WORK" "$OUT"
 WORK="$(cd "$WORK" && pwd)"
 OUT="$(cd "$OUT" && pwd)"
@@ -129,6 +131,131 @@ echo "PATCH_VALIDATION=PASS"
 git -C "$MESA" diff --stat
 git -C "$MESA" diff --name-only
 
+# 3.5. Prepare Android 15 VNDK headers/libraries for real IMapper4.
+# Keep android-stub=true for the legacy Android helpers, but explicitly expose
+# the Mapper4 dependency so Mesa can compile u_gralloc_imapper4_api.cpp.
+VNDK_ROOT="$WORK/android-vndk-v34-arm64"
+VNDK_ARCHIVE="$WORK/android-vndk-v34-arm64.tar.gz"
+if [[ ! -d "$VNDK_ROOT/include" ]]; then
+    curl -fL --retry 3 --retry-delay 2 "$VNDK_ARCHIVE_URL" -o "$VNDK_ARCHIVE"
+    mkdir -p "$VNDK_ROOT"
+    tar -xzf "$VNDK_ARCHIVE" -C "$VNDK_ROOT"
+    rm -f "$VNDK_ARCHIVE"
+fi
+
+VNDK_SHARED="$VNDK_ROOT/arch-arm64-armv8-a/shared"
+[[ -d "$VNDK_ROOT/include" && -d "$VNDK_SHARED" ]] || die "Android 15 VNDK v34 ARM64 layout is incomplete"
+MAPPER_LIBDIR="$WORK/mapper4-libdir"
+MAPPER_PCDIR="$WORK/mapper4-pkgconfig"
+mkdir -p "$MAPPER_LIBDIR" "$MAPPER_PCDIR"
+while IFS= read -r -d '' so; do
+    ln -sf "$so" "$MAPPER_LIBDIR/$(basename "$so")"
+done < <(find "$VNDK_SHARED" -type f -name '*.so' -print0)
+
+for lib in android.hardware.graphics.mapper@4.0 libgralloctypes libhidlbase; do
+    [[ -s "$MAPPER_LIBDIR/lib$lib.so" ]] || die "VNDK library missing: lib$lib.so"
+done
+
+# Include exports from the Mapper4 and libgralloctypes VNDK modules.
+VNDK_INCLUDE_DIRS=(
+    "include/system/libhidl/base/include"
+    "include/system/libhidl/transport/include"
+    "include/system/libfmq/base"
+    "include/system/libhwbinder/include"
+    "include/system/libbase/include"
+    "include/external/fmtlib/include"
+    "include/system/core/libutils/include"
+    "include/system/core/libcutils/include_outside_system"
+    "include/system/logging/liblog/include_vndk"
+    "include/system/core/libprocessgroup/include"
+    "include/system/core/libsystem/include"
+    "include/system/core/libcutils/include"
+    "include/hardware/libhardware/include"
+    "include/frameworks/native/libs/gralloc/types/include"
+    "include/frameworks/native/libs/binder/ndk/include_cpp"
+    "include/frameworks/native/libs/binder/ndk/include_ndk"
+    "include/frameworks/native/libs/binder/ndk/include_platform"
+    "include/frameworks/native/libs/nativewindow/include"
+    "include/frameworks/native/libs/nativebase/include"
+    "include/frameworks/native/libs/ui/include"
+    "include/frameworks/native/libs/ui/include_vndk"
+    "include/frameworks/native/libs/ui/include_types"
+    "include/frameworks/native/libs/arect/include"
+    "include/generated-headers/system/libhidl/transport/manager/1.0/android.hidl.manager@1.0_genc++_headers/gen"
+    "include/generated-headers/system/libhidl/transport/manager/1.1/android.hidl.manager@1.1_genc++_headers/gen"
+    "include/generated-headers/system/libhidl/transport/manager/1.2/android.hidl.manager@1.2_genc++_headers/gen"
+    "include/generated-headers/system/libhidl/transport/base/1.0/android.hidl.base@1.0_genc++_headers/gen"
+    "include/generated-headers/hardware/interfaces/graphics/common/1.0/android.hardware.graphics.common@1.0_genc++_headers/gen"
+    "include/generated-headers/hardware/interfaces/graphics/common/1.1/android.hardware.graphics.common@1.1_genc++_headers/gen"
+    "include/generated-headers/hardware/interfaces/graphics/common/1.2/android.hardware.graphics.common@1.2_genc++_headers/gen"
+    "include/generated-headers/hardware/interfaces/graphics/mapper/4.0/android.hardware.graphics.mapper@4.0_genc++_headers/gen"
+    "include/generated-headers/hardware/interfaces/common/aidl/android.hardware.common-V2-ndk-source/gen/include"
+    "include/generated-headers/hardware/interfaces/graphics/common/aidl/android.hardware.graphics.common-V4-ndk-source/gen/include"
+)
+MAPPER_CFLAGS=""
+for rel in "${VNDK_INCLUDE_DIRS[@]}"; do
+    [[ -d "$VNDK_ROOT/$rel" ]] && MAPPER_CFLAGS+=" -I$VNDK_ROOT/$rel"
+done
+for header in \
+    "$VNDK_ROOT/include/generated-headers/hardware/interfaces/graphics/mapper/4.0/android.hardware.graphics.mapper@4.0_genc++_headers/gen/android/hardware/graphics/mapper/4.0/IMapper.h" \
+    "$VNDK_ROOT/include/frameworks/native/libs/gralloc/types/include/gralloctypes/Gralloc4.h" \
+    "$VNDK_ROOT/include/generated-headers/hardware/interfaces/graphics/common/aidl/android.hardware.graphics.common-V4-ndk-source/gen/include/aidl/android/hardware/graphics/common/BufferUsage.h"; do
+    [[ -s "$header" ]] || die "Required Android 15 Mapper4 header missing: $header"
+done
+
+MAPPER_LIBS="-L$MAPPER_LIBDIR -Wl,-rpath-link,$MAPPER_LIBDIR"
+for lib in \
+    android.hardware.graphics.mapper@4.0 \
+    gralloctypes hidlbase hwbinder utils base cutils log binder_ndk \
+    android.hardware.graphics.common@1.2 android.hidl.base@1.0; do
+    [[ -s "$MAPPER_LIBDIR/lib$lib.so" ]] && MAPPER_LIBS+=" -l$lib"
+done
+cat > "$MAPPER_PCDIR/android.hardware.graphics.mapper.pc" <<PC
+prefix=$VNDK_ROOT
+libdir=$MAPPER_LIBDIR
+includedir=$VNDK_ROOT/include
+Name: android.hardware.graphics.mapper
+Description: Android 15 VNDK Mapper 4.0 and Gralloc metadata interfaces
+Version: 4.0
+Libs: $MAPPER_LIBS
+Cflags: $MAPPER_CFLAGS
+PC
+export PKG_CONFIG_PATH="$MAPPER_PCDIR${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+echo "VNDK_MAPPER4_HEADERS=PASS"
+echo "VNDK_MAPPER4_LIBRARIES=PASS"
+pkg-config --modversion android.hardware.graphics.mapper | grep -Fxq '4.0' || die "Mapper4 pkg-config dependency is not visible"
+
+# Patch Mesa's Android stub branch to probe the real Mapper4 pkg-config package.
+python3 - "$MESA/meson.build" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+dep_block = re.compile(
+    r"(?m)^[ \\t]*if get_option\\('platform-sdk-version'\\) >= 30\\n"
+    r"[ \\t]*dep_android_mapper4 = dependency\\('android\\.hardware\\.graphics\\.mapper', version : '>= 4\\.0', required : false\\)\\n"
+    r"[ \\t]*endif\\n"
+)
+matches = list(dep_block.finditer(s))
+if len(matches) != 1:
+    raise SystemExit(f"Expected exactly one Mapper4 dependency block, found {len(matches)}")
+s = dep_block.sub("", s, count=1)
+anchor = "dep_android_mapper4 = null_dep"
+if s.count(anchor) != 1:
+    raise SystemExit("Expected exactly one dep_android_mapper4 null initialization")
+s = s.replace(
+    anchor,
+    anchor + """
+    if get_option('platform-sdk-version') >= 30
+      dep_android_mapper4 = dependency('android.hardware.graphics.mapper', version : '>= 4.0', required : false)
+    endif""",
+    1,
+)
+p.write_text(s, encoding="utf-8")
+if s.count("dependency('android.hardware.graphics.mapper'") != 1:
+    raise SystemExit("Mapper4 dependency relocation validation failed")
+print("MESA_MAPPER4_DEPENDENCY=ENABLED_FOR_ANDROID_STUB")
+PY
+
 # 4. Prepare Android NDK r28c (API 35) cross compiler.
 NDK_DIR="$WORK/android-ndk-$NDK_VERSION"
 if [[ ! -d "$NDK_DIR" ]]; then
@@ -150,7 +277,7 @@ cpp = ['$CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwin
 c_ld = '$NDK_BIN/ld.lld'
 cpp_ld = '$NDK_BIN/ld.lld'
 strip = '$NDK_BIN/llvm-strip'
-pkg-config = ['env', 'PKG_CONFIG_LIBDIR=$NDK_BIN/pkg-config', '$(command -v pkg-config)']
+pkg-config = 'pkg-config'
 
 [host_machine]
 system = 'android'
@@ -171,7 +298,7 @@ cpu = 'x86_64'
 endian = 'little'
 NATIVE
 
-# 5. Build only Turnip: Android ARM64 + KGSL.
+# 5. Build Turnip with the Android 15 Mapper4 metadata provider.
 # IMPORTANT: android-stub=true disables dep_android_mapper4 and dep_android_ui
 # in Mesa's top-level meson.build. This build only contains the legacy/QCOM/
 # fallback Gralloc providers; it is NOT Mapper4/Mapper5 metadata-capable.
@@ -192,6 +319,9 @@ meson setup "$MESA/build" "$MESA" \
     -Dfreedreno-kmds=kgsl \
     -Degl=disabled \
     -Dandroid-libbacktrace=disabled
+grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja" || die "IMapper4 source was not compiled into the build graph"
+grep -q 'USE_IMAPPER4_METADATA_API' "$MESA/build/build.ninja" || die "USE_IMAPPER4_METADATA_API was not enabled"
+echo "MESA_MAPPER4_BUILD_GRAPH=PASS"
 ninja -C "$MESA/build" -j2
 ninja -C "$MESA/build" -j2 install
 
@@ -213,11 +343,11 @@ Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
 ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
-Gralloc target: android-stub=true; legacy/QCOM/fallback providers only. Mapper4 and GraphicBufferMapper metadata backends are NOT compiled.
+Gralloc target: Android stub helpers + Android 15 VNDK v34 IMapper4/Gralloc4 metadata provider compiled.
 Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
-ELF validation: AArch64 + Android HAL HMI + SONAME passed
+ELF validation: AArch64 + Android HAL HMI + SONAME passed; IMapper4 build graph enabled
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
