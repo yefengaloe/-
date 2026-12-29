@@ -313,7 +313,7 @@ while IFS= read -r -d '' so; do
     ln -sf "$so" "$MAPPER_LIBDIR/$(basename "$so")"
 done < <(find "$VNDK_SHARED" -type f -name '*.so' -print0)
 
-for lib in android.hardware.graphics.mapper@4.0.so libgralloctypes.so libhidlbase.so; do
+for lib in android.hardware.graphics.mapper@4.0.so libgralloctypes.so libhidlbase.so libc++.so; do
     [[ -s "$MAPPER_LIBDIR/$lib" ]] || die "VNDK library missing: $lib"
 done
 
@@ -367,7 +367,7 @@ done
 MAPPER_LIBS="-L$MAPPER_LIBDIR -Wl,-rpath-link,$MAPPER_LIBDIR"
 # HIDL interface modules do not use the usual lib<name>.so filename.
 MAPPER_LIBS+=" $MAPPER_LIBDIR/android.hardware.graphics.mapper@4.0.so"
-for lib in gralloctypes hidlbase hwbinder utils base cutils log binder_ndk; do
+for lib in gralloctypes hidlbase hwbinder utils base cutils log binder_ndk c++; do
     [[ -s "$MAPPER_LIBDIR/lib$lib.so" ]] && MAPPER_LIBS+=" -l$lib"
 done
 for lib in android.hardware.graphics.common@1.2 android.hidl.base@1.0; do
@@ -386,6 +386,7 @@ PC
 export PKG_CONFIG_PATH="$MAPPER_PCDIR${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 echo "VNDK_MAPPER4_HEADERS=PASS"
 echo "VNDK_MAPPER4_LIBRARIES=PASS"
+echo "PLATFORM_CXX_ABI=std::__1 via patched NDK libc++ headers + VNDK libc++.so"
 pkg-config --modversion android.hardware.graphics.mapper | grep -Fxq '4.0' || die "Mapper4 pkg-config dependency is not visible"
 
 # Patch Mesa's Android stub branch to probe the real Mapper4 pkg-config package.
@@ -434,6 +435,29 @@ CXX="$NDK_BIN/aarch64-linux-android$ANDROID_API-clang++"
 
 # Override host pkg-config's zlib with the Android NDK ARM64 sysroot library.
 NDK_SYSROOT="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+
+# Mesa's Mapper4 provider calls platform C++ APIs in libhidlbase,
+# android.hardware.graphics.mapper@4.0 and libgralloctypes. NDK libc++ uses
+# std::__ndk1 while Android platform/VNDK uses std::__1. Patch the NDK
+# libc++ header config to the platform ABI and link the platform libc++.so;
+# do not link the NDK's static/shared STL into a system Vulkan HAL.
+LIBCPP_CONFIG="$NDK_SYSROOT/usr/include/c++/v1/__config_site"
+[[ -s "$LIBCPP_CONFIG" ]] || die "NDK libc++ config-site header missing"
+python3 - "$LIBCPP_CONFIG" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old = "#define _LIBCPP_ABI_NAMESPACE __ndk1"
+new = "#define _LIBCPP_ABI_NAMESPACE __1"
+if s.count(old) != 1:
+    raise SystemExit(f"NDK libc++ ABI namespace anchor mismatch: {s.count(old)}")
+p.write_text(s.replace(old, new, 1), encoding="utf-8")
+check = p.read_text(encoding="utf-8")
+if "#define _LIBCPP_ABI_NAMESPACE __1" not in check:
+    raise SystemExit("Platform libc++ ABI namespace patch validation failed")
+print("LIBCPP_PLATFORM_ABI_NAMESPACE=std::__1")
+PY
+
 [[ -s "$NDK_SYSROOT/usr/include/zlib.h" ]] || die "NDK zlib headers missing"
 ZLIB_LIB="$(find -L "$NDK_SYSROOT/usr/lib/aarch64-linux-android" -name libz.so -print 2>/dev/null | sort -V | tail -n 1)"
 [[ -n "$ZLIB_LIB" && -s "$ZLIB_LIB" ]] || die "NDK ARM64 libz.so missing"
@@ -458,7 +482,7 @@ cat > "$WORK/android-aarch64.txt" <<CROSS
 [binaries]
 ar = '$NDK_BIN/llvm-ar'
 c = ['$CC']
-cpp = ['$CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '--start-no-unused-arguments', '-static-libstdc++', '--end-no-unused-arguments']
+cpp = ['$CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-nostdlib++']
 c_ld = '$NDK_BIN/ld.lld'
 cpp_ld = '$NDK_BIN/ld.lld'
 strip = '$NDK_BIN/llvm-strip'
@@ -533,7 +557,7 @@ Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
 ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
-Gralloc target: Android stub helpers + Android 15 VNDK v34 IMapper4/Gralloc4 metadata provider compiled.
+Gralloc target: Android 15 VNDK v34 IMapper4/Gralloc4 metadata provider; platform C++ ABI std::__1; platform libc++.so.
 Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
