@@ -9,8 +9,6 @@ MESA_REF="8e3d04e2f43534626f4da7ebb71e363e4bc3071c"
 P010_MR_PATCH="https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45721.patch"
 NDK_VERSION="r27d"
 ANDROID_API="35"
-VNDK_TAG="android-15.0.0_r27"
-VNDK_ARCHIVE_URL="https://android.googlesource.com/platform/prebuilts/vndk/v34/+archive/refs/tags/$VNDK_TAG/arm64.tar.gz"
 mkdir -p "$WORK" "$OUT"
 WORK="$(cd "$WORK" && pwd)"
 OUT="$(cd "$OUT" && pwd)"
@@ -126,28 +124,6 @@ for rel, tokens in checks.items():
             raise SystemExit(f"MR !45721 content validation failed: {rel}: {token}")
 print("MR !45721 validation OK: all 8 expected changed files and P010 hardware/Vulkan handling markers are present.")
 PY
-
-# 3.4. Keep Mesa 27's Mapper4 source compatible with Android 15 AIDL v4.
-# ChromaSiting values 4/5 were added to the later AIDL v5 API; Android 15
-# VNDK v34 exposes AIDL v4 headers, so spell those stable numeric values
-# explicitly rather than referring to enumerators absent from the v34 header.
-python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-s = p.read_text(encoding="utf-8")
-replacements = {
-    "case ChromaSiting::COSITED_VERTICAL:": "case static_cast<ChromaSiting>(4):",
-    "case ChromaSiting::COSITED_BOTH:": "case static_cast<ChromaSiting>(5):",
-}
-for old, new in replacements.items():
-    if s.count(old) != 1:
-        raise SystemExit(f"Expected one Android 16-only enum reference: {old}; found {s.count(old)}")
-    s = s.replace(old, new, 1)
-p.write_text(s, encoding="utf-8")
-print("MAPPER4_CHROMA_SITING_AIDL_V4_COMPAT=PASS")
-PY
-grep -q 'static_cast<ChromaSiting>(4)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
-grep -q 'static_cast<ChromaSiting>(5)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
 
 # 3.3. Handle Qualcomm's P010_UBWC metadata representation.
 # HIDL Mapper4 reports HAL 0x124 as DRM_FORMAT_NV12 + QCOM_COMPRESSED|DX.
@@ -310,158 +286,6 @@ grep -q 'TP10/TIGHT external format is not supported' "$MESA/src/vulkan/runtime/
 
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
 
-# 3.34. Qualcomm HAL 0x124 has four logical DRM planes inside FD0.
-# native_handle FD1 is the private Gralloc MetaData_t sidecar, not plane data.
-# Mesa's generic Mapper4 offset==0 heuristic otherwise routes the QTI metadata
-# planes to FD1. Keep every plane's backing FD on the primary image allocation.
-python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-s = p.read_text(encoding="utf-8")
-anchor = "   out->num_planes = layouts.size();\n\n   int fd_index = 0;"
-replacement = """   out->num_planes = layouts.size();
-
-   if (hnd->hal_format == 0x124) {
-      if (layouts.size() != 4 || hnd->handle->numFds < 1)
-         return -EINVAL;
-
-      for (uint32_t i = 0; i < layouts.size(); i++) {
-         out->strides[i] = layouts[i].strideInBytes;
-         out->offsets[i] = layouts[i].offsetInBytes;
-         out->fds[i] = hnd->handle->data[0];
-      }
-      return 0;
-   }
-
-   int fd_index = 0;"""
-if s.count(anchor) != 1:
-    raise SystemExit(f"Mapper4 QCOM P010 FD mapping anchor mismatch: {s.count(anchor)}")
-s = s.replace(anchor, replacement, 1)
-p.write_text(s, encoding="utf-8")
-print("QCOM_P010_MAPPER4_PLANES_USE_PRIMARY_FD=PASS")
-PY
-
-# 3.35. Allow exactly the known four-plane QCOM P010_UBWC layout through the
-# common Android explicit-layout helper. Other zero-offset/disjoint layouts
-# remain rejected.
-python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-s = p.read_text(encoding="utf-8")
-needle = "   if (info.num_planes > max_planes)"
-if s.count(needle) != 1:
-    raise SystemExit(f"vk_android plane-count anchor mismatch: {s.count(needle)}")
-special = """   /* QCOM HAL 0x124 exposes [Y data, UV data, Y meta, UV meta].
-    * Plane 2's zero offset starts metadata in the same FD0 image allocation.
-    * FD1 is Gralloc's private MetaData_t sidecar, not a DRM image plane.
-    * Require this exact format/modifier/count/offset signature.
-    */
-   const bool qcom_p010_ubwc =
-      in_hnd->hal_format == 0x124 &&
-      info.drm_fourcc == DRM_FORMAT_NV12 &&
-      info.modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
-      info.num_planes == 4 &&
-      in_hnd->handle && in_hnd->handle->numFds >= 1 &&
-      info.fds[0] == in_hnd->handle->data[0] &&
-      info.fds[1] == in_hnd->handle->data[0] &&
-      info.fds[2] == in_hnd->handle->data[0] &&
-      info.fds[3] == in_hnd->handle->data[0] &&
-      info.offsets[0] > 0 && info.offsets[1] > 0 &&
-      info.offsets[2] == 0 && info.offsets[3] > 0;
-
-"""
-s = s.replace(needle, special + needle, 1)
-zero_anchor = "if (info.offsets[i] == 0)"
-if s.count(zero_anchor) != 1:
-    raise SystemExit(f"vk_android zero-offset anchor mismatch: {s.count(zero_anchor)}")
-s = s.replace(zero_anchor, "if (info.offsets[i] == 0 && !qcom_p010_ubwc)", 1)
-p.write_text(s, encoding="utf-8")
-print("QCOM_P010_4PLANE_VALIDATION=PASS")
-PY
-
-# 3.36. The modifier exposes four memory planes, while the Vulkan image itself
-# still has only two logical P010 planes. Keep TU_MAX_PLANE_COUNT (and the
-# tu_image.layout[3] storage) unchanged; enlarge only the AHB modifier-layout
-# scratch array.
-python3 - "$MESA/src/freedreno/vulkan/tu_image.h" "$MESA/src/freedreno/vulkan/tu_device.cc" <<'PY'
-import pathlib, sys
-header = pathlib.Path(sys.argv[1])
-device = pathlib.Path(sys.argv[2])
-s = header.read_text(encoding="utf-8")
-anchor = "#define TU_MAX_PLANE_COUNT 3"
-replacement = """#define TU_MAX_PLANE_COUNT 3
-#define TU_MAX_DRM_FORMAT_MODIFIER_PLANES 4"""
-if s.count(anchor) != 1:
-    raise SystemExit(f"tu_image.h max-plane anchor mismatch: {s.count(anchor)}")
-s = s.replace(anchor, replacement, 1)
-header.write_text(s, encoding="utf-8")
-
-s = device.read_text(encoding="utf-8")
-old = """      VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
-      VkSubresourceLayout a_plane_layouts[TU_MAX_PLANE_COUNT];
-      result = vk_android_get_ahb_layout(mem->vk.ahardware_buffer, &eci,
-                                         a_plane_layouts, TU_MAX_PLANE_COUNT);"""
-new = """      VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
-      VkSubresourceLayout a_plane_layouts[TU_MAX_DRM_FORMAT_MODIFIER_PLANES];
-      result = vk_android_get_ahb_layout(
-         mem->vk.ahardware_buffer, &eci, a_plane_layouts,
-         TU_MAX_DRM_FORMAT_MODIFIER_PLANES);"""
-if s.count(old) != 1:
-    raise SystemExit(f"tu_device AHB layout scratch-array anchor mismatch: {s.count(old)}")
-s = s.replace(old, new, 1)
-device.write_text(s, encoding="utf-8")
-print("AHB_LAYOUT_SCRATCH_PLANES=4; TU_LOGICAL_PLANES=3")
-PY
-
-# 3.37. FDL takes the start of each logical plane's UBWC allocation, not the
-# data-plane offset. For QCOM P010 DX, pair data-plane pitch with metadata-plane
-# offset: Y uses plane2 offset 0; UV uses plane3 offset 36864. FDL then places
-# each data plane after its computed UBWC metadata, matching QCOM's layout.
-python3 - "$MESA/src/freedreno/vulkan/tu_image.cc" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-
-s = p.read_text(encoding="utf-8")
-loop = "   for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {"
-loop_replacement = """   const bool qcom_p010_ubwc_layout =
-      vk_image_is_android_hardware_buffer(&image->vk) &&
-      modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
-      image->vk.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 &&
-      plane_layouts != NULL;
-
-   for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {"""
-if s.count(loop) != 1:
-    raise SystemExit(f"tu_image plane loop anchor mismatch: {s.count(loop)}")
-s = s.replace(loop, loop_replacement, 1)
-
-old = """         plane_layout.offset = plane_layouts[i].offset;
-         plane_layout.pitch = plane_layouts[i].rowPitch;"""
-new = """         if (qcom_p010_ubwc_layout) {
-            /* Mapper4 plane order is Y data, UV data, Y meta, UV meta.
-             * FDL's explicit offset is the start of the UBWC allocation;
-             * its data offset is derived by adding the metadata size.
-             */
-            plane_layout.offset = plane_layouts[i + 2].offset;
-            plane_layout.pitch = plane_layouts[i].rowPitch;
-         } else {
-            plane_layout.offset = plane_layouts[i].offset;
-            plane_layout.pitch = plane_layouts[i].rowPitch;
-         }"""
-if s.count(old) != 1:
-    raise SystemExit(f"tu_image explicit plane-layout assignment anchor mismatch: {s.count(old)}")
-s = s.replace(old, new, 1)
-p.write_text(s, encoding="utf-8")
-print("QCOM_P010_UBWC_FDL_LAYOUT=PASS")
-PY
-
-# Verify all pieces of the special-case path are present.
-grep -q 'qcom_p010_ubwc' "$MESA/src/vulkan/runtime/vk_android.c" || die "QCOM 4-plane layout exception missing"
-grep -q 'TU_MAX_DRM_FORMAT_MODIFIER_PLANES 4' "$MESA/src/freedreno/vulkan/tu_image.h" || die "AHB four-plane scratch capacity missing"
-grep -q 'plane_layouts\[i + 2\]\.offset' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "QCOM FDL metadata-offset remap missing"
-grep -q 'vk_image_is_android_hardware_buffer(&image->vk)' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "QCOM FDL remap is not AHB-scoped"
-grep -q 'hnd->handle->data\[0\]' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "QCOM primary-FD plane mapping missing"
-echo "QCOM_P010_AHB_LAYOUT_PIPELINE=PASS"
-
 git -C "$MESA" diff --check
 echo "PATCH_VALIDATION=PASS"
 git -C "$MESA" diff --stat
@@ -483,135 +307,6 @@ if s.index(mapper4) >= s.index(qcom):
 print("MAPPER4_UPSTREAM_PROVIDER_PRIORITY=PASS")
 PY
 
-# 3.5. Prepare Android 15 VNDK headers/libraries for real IMapper4.
-# Keep android-stub=true for the legacy Android helpers, but explicitly expose
-# the Mapper4 dependency so Mesa can compile u_gralloc_imapper4_api.cpp.
-VNDK_ROOT="$WORK/android-vndk-v34-arm64"
-VNDK_ARCHIVE="$WORK/android-vndk-v34-arm64.tar.gz"
-if [[ ! -d "$VNDK_ROOT/include" ]]; then
-    curl -fL --retry 3 --retry-delay 2 "$VNDK_ARCHIVE_URL" -o "$VNDK_ARCHIVE"
-    mkdir -p "$VNDK_ROOT"
-    tar -xzf "$VNDK_ARCHIVE" -C "$VNDK_ROOT"
-    rm -f "$VNDK_ARCHIVE"
-fi
-
-VNDK_SHARED="$VNDK_ROOT/arch-arm64-armv8-a/shared"
-[[ -d "$VNDK_ROOT/include" && -d "$VNDK_SHARED" ]] || die "Android 15 VNDK v34 ARM64 layout is incomplete"
-MAPPER_LIBDIR="$WORK/mapper4-libdir"
-MAPPER_PCDIR="$WORK/mapper4-pkgconfig"
-mkdir -p "$MAPPER_LIBDIR" "$MAPPER_PCDIR"
-while IFS= read -r -d '' so; do
-    ln -sf "$so" "$MAPPER_LIBDIR/$(basename "$so")"
-done < <(find "$VNDK_SHARED" -type f -name '*.so' -print0)
-
-for lib in android.hardware.graphics.mapper@4.0.so libgralloctypes.so libhidlbase.so libc++.so; do
-    [[ -s "$MAPPER_LIBDIR/$lib" ]] || die "VNDK library missing: $lib"
-done
-
-# Include exports from the Mapper4 and libgralloctypes VNDK modules.
-VNDK_INCLUDE_DIRS=(
-    "include/system/libhidl/base/include"
-    "include/system/libhidl/transport/include"
-    "include/system/libfmq/base"
-    "include/system/libhwbinder/include"
-    "include/system/libbase/include"
-    "include/external/fmtlib/include"
-    "include/system/core/libutils/include"
-    "include/system/core/libcutils/include_outside_system"
-    "include/system/logging/liblog/include_vndk"
-    "include/system/core/libprocessgroup/include"
-    "include/system/core/libsystem/include"
-    "include/system/core/libcutils/include"
-    "include/hardware/libhardware/include"
-    "include/frameworks/native/libs/gralloc/types/include"
-    "include/frameworks/native/libs/binder/ndk/include_cpp"
-    "include/frameworks/native/libs/binder/ndk/include_ndk"
-    "include/frameworks/native/libs/binder/ndk/include_platform"
-    "include/frameworks/native/libs/nativewindow/include"
-    "include/frameworks/native/libs/nativebase/include"
-    "include/frameworks/native/libs/ui/include"
-    "include/frameworks/native/libs/ui/include_vndk"
-    "include/frameworks/native/libs/ui/include_types"
-    "include/frameworks/native/libs/arect/include"
-    "include/generated-headers/system/libhidl/transport/manager/1.0/android.hidl.manager@1.0_genc++_headers/gen"
-    "include/generated-headers/system/libhidl/transport/manager/1.1/android.hidl.manager@1.1_genc++_headers/gen"
-    "include/generated-headers/system/libhidl/transport/manager/1.2/android.hidl.manager@1.2_genc++_headers/gen"
-    "include/generated-headers/system/libhidl/transport/base/1.0/android.hidl.base@1.0_genc++_headers/gen"
-    "include/generated-headers/hardware/interfaces/graphics/common/1.0/android.hardware.graphics.common@1.0_genc++_headers/gen"
-    "include/generated-headers/hardware/interfaces/graphics/common/1.1/android.hardware.graphics.common@1.1_genc++_headers/gen"
-    "include/generated-headers/hardware/interfaces/graphics/common/1.2/android.hardware.graphics.common@1.2_genc++_headers/gen"
-    "include/generated-headers/hardware/interfaces/graphics/mapper/4.0/android.hardware.graphics.mapper@4.0_genc++_headers/gen"
-    "include/generated-headers/hardware/interfaces/common/aidl/android.hardware.common-V2-ndk-source/gen/include"
-    "include/generated-headers/hardware/interfaces/graphics/common/aidl/android.hardware.graphics.common-V4-ndk-source/gen/include"
-)
-MAPPER_CFLAGS=""
-for rel in "${VNDK_INCLUDE_DIRS[@]}"; do
-    [[ -d "$VNDK_ROOT/$rel" ]] && MAPPER_CFLAGS+=" -I$VNDK_ROOT/$rel"
-done
-for header in \
-    "$VNDK_ROOT/include/generated-headers/hardware/interfaces/graphics/mapper/4.0/android.hardware.graphics.mapper@4.0_genc++_headers/gen/android/hardware/graphics/mapper/4.0/IMapper.h" \
-    "$VNDK_ROOT/include/frameworks/native/libs/gralloc/types/include/gralloctypes/Gralloc4.h" \
-    "$VNDK_ROOT/include/generated-headers/hardware/interfaces/graphics/common/aidl/android.hardware.graphics.common-V4-ndk-source/gen/include/aidl/android/hardware/graphics/common/BufferUsage.h"; do
-    [[ -s "$header" ]] || die "Required Android 15 Mapper4 header missing: $header"
-done
-
-MAPPER_LIBS="-L$MAPPER_LIBDIR -Wl,-rpath-link,$MAPPER_LIBDIR"
-# HIDL interface modules do not use the usual lib<name>.so filename.
-MAPPER_LIBS+=" $MAPPER_LIBDIR/android.hardware.graphics.mapper@4.0.so"
-for lib in gralloctypes hidlbase hwbinder utils base cutils log binder_ndk c++; do
-    [[ -s "$MAPPER_LIBDIR/lib$lib.so" ]] && MAPPER_LIBS+=" -l$lib"
-done
-for lib in android.hardware.graphics.common@1.2 android.hidl.base@1.0; do
-    [[ -s "$MAPPER_LIBDIR/$lib.so" ]] && MAPPER_LIBS+=" $MAPPER_LIBDIR/$lib.so"
-done
-cat > "$MAPPER_PCDIR/android.hardware.graphics.mapper.pc" <<PC
-prefix=$VNDK_ROOT
-libdir=$MAPPER_LIBDIR
-includedir=$VNDK_ROOT/include
-Name: android.hardware.graphics.mapper
-Description: Android 15 VNDK Mapper 4.0 and Gralloc metadata interfaces
-Version: 4.0
-Libs: $MAPPER_LIBS
-Cflags: $MAPPER_CFLAGS
-PC
-export PKG_CONFIG_PATH="$MAPPER_PCDIR${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
-echo "VNDK_MAPPER4_HEADERS=PASS"
-echo "VNDK_MAPPER4_LIBRARIES=PASS"
-echo "PLATFORM_CXX_ABI=std::__1 via patched NDK libc++ headers + VNDK libc++.so"
-echo "PLATFORM_VERBOSE_ABORT=libc++ header fallback (no unavailable platform symbol)"
-pkg-config --modversion android.hardware.graphics.mapper | grep -Fxq '4.0' || die "Mapper4 pkg-config dependency is not visible"
-
-# Patch Mesa's Android stub branch to probe the real Mapper4 pkg-config package.
-python3 - "$MESA/meson.build" <<'PY'
-import pathlib, re, sys
-p = pathlib.Path(sys.argv[1])
-s = p.read_text(encoding="utf-8")
-dep_block = re.compile(
-    r"(?m)^[ \t]*if get_option\('platform-sdk-version'\) >= 30\n"
-    r"[ \t]*dep_android_mapper4 = dependency\('android\.hardware\.graphics\.mapper', version : '>= 4\.0', required : false\)\n"
-    r"[ \t]*endif\n"
-)
-matches = list(dep_block.finditer(s))
-if len(matches) != 1:
-    raise SystemExit(f"Expected exactly one Mapper4 dependency block, found {len(matches)}")
-s = dep_block.sub("", s, count=1)
-anchor = "dep_android_mapper4 = null_dep"
-if s.count(anchor) != 1:
-    raise SystemExit("Expected exactly one dep_android_mapper4 null initialization")
-s = s.replace(
-    anchor,
-    anchor + """
-    if get_option('platform-sdk-version') >= 30
-      dep_android_mapper4 = dependency('android.hardware.graphics.mapper', version : '>= 4.0', required : false)
-    endif""",
-    1,
-)
-p.write_text(s, encoding="utf-8")
-if s.count("dependency('android.hardware.graphics.mapper'") != 1:
-    raise SystemExit("Mapper4 dependency relocation validation failed")
-print("MESA_MAPPER4_DEPENDENCY=ENABLED_FOR_ANDROID_STUB")
-PY
-
 # 4. Prepare Android NDK r27d (API 35) cross compiler.
 NDK_DIR="$WORK/android-ndk-$NDK_VERSION"
 if [[ ! -d "$NDK_DIR" ]]; then
@@ -628,54 +323,13 @@ CXX="$NDK_BIN/aarch64-linux-android$ANDROID_API-clang++"
 # Override host pkg-config's zlib with the Android NDK ARM64 sysroot library.
 NDK_SYSROOT="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 
-# Mesa's Mapper4 provider calls platform C++ APIs in libhidlbase,
-# android.hardware.graphics.mapper@4.0 and libgralloctypes. NDK libc++ uses
-# std::__ndk1 while Android platform/VNDK uses std::__1. Patch the NDK
-# libc++ header config to the platform ABI and link the platform libc++.so;
-# do not link the NDK's static/shared STL into a system Vulkan HAL.
-LIBCPP_CONFIG="$NDK_SYSROOT/usr/include/c++/v1/__config_site"
-[[ -s "$LIBCPP_CONFIG" ]] || die "NDK libc++ config-site header missing"
-python3 - "$LIBCPP_CONFIG" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-s = p.read_text(encoding="utf-8")
-old = "#define _LIBCPP_ABI_NAMESPACE __ndk1"
-new = "#define _LIBCPP_ABI_NAMESPACE __1"
-if s.count(old) != 1:
-    raise SystemExit(f"NDK libc++ ABI namespace anchor mismatch: {s.count(old)}")
-p.write_text(s.replace(old, new, 1), encoding="utf-8")
-check = p.read_text(encoding="utf-8")
-if "#define _LIBCPP_ABI_NAMESPACE __1" not in check:
-    raise SystemExit("Platform libc++ ABI namespace patch validation failed")
-print("LIBCPP_PLATFORM_ABI_NAMESPACE=std::__1")
-PY
-
-# Android's platform libc++.so does not export the NDK-only verbose-abort
-# entry point in this VNDK snapshot. Tell libc++ headers to use their own
-# documented __builtin_abort fallback instead of referencing that symbol.
-LIBCPP_AVAILABILITY="$NDK_SYSROOT/usr/include/c++/v1/__availability"
-[[ -s "$LIBCPP_AVAILABILITY" ]] || die "NDK libc++ availability header missing"
-python3 - "$LIBCPP_AVAILABILITY" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-s = p.read_text(encoding="utf-8")
-old = "#  define _LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT 1"
-new = "#  define _LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT 0"
-if s.count(old) != 1:
-    raise SystemExit(f"Expected one verbose-abort availability definition, found {s.count(old)}")
-s = s.replace(old, new, 1)
-p.write_text(s, encoding="utf-8")
-if new not in p.read_text(encoding="utf-8"):
-    raise SystemExit("Verbose-abort fallback configuration validation failed")
-print("LIBCPP_VERBOSE_ABORT_FALLBACK=__builtin_abort")
-PY
 ZLIB_LIB="$(find -L "$NDK_SYSROOT/usr/lib/aarch64-linux-android" -name libz.so -print 2>/dev/null | sort -V | tail -n 1)"
 [[ -n "$ZLIB_LIB" && -s "$ZLIB_LIB" ]] || die "NDK ARM64 libz.so missing"
 ZLIB_LIB="$(readlink -f "$ZLIB_LIB")"
 ZLIB_LIBDIR="$(dirname "$ZLIB_LIB")"
 ZLIB_VERSION="$(sed -n 's/^#define ZLIB_VERSION "\(.*\)"/\1/p' "$NDK_SYSROOT/usr/include/zlib.h" | head -n 1)"
 [[ -n "$ZLIB_VERSION" ]] || die "Could not parse NDK zlib version"
-cat > "$MAPPER_PCDIR/zlib.pc" <<PC
+cat > "$PKGCONFIG_DIR/zlib.pc" <<PC
 prefix=$NDK_SYSROOT/usr
 libdir=$ZLIB_LIBDIR
 includedir=$NDK_SYSROOT/usr/include
@@ -692,9 +346,9 @@ cat > "$WORK/android-aarch64.txt" <<CROSS
 [binaries]
 ar = '$NDK_BIN/llvm-ar'
 c = ['$CC']
-cpp = ['$CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-nostdlib++']
+cpp = ['$CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables']
 c_ld = '$NDK_BIN/ld.lld'
-cpp_ld = '$NDK_BIN/ld.lld'
+cpp_ld = '$CXX'
 strip = '$NDK_BIN/llvm-strip'
 pkg-config = 'pkg-config'
 
@@ -717,10 +371,9 @@ cpu = 'x86_64'
 endian = 'little'
 NATIVE
 
-# 5. Build Turnip with the Android 15 Mapper4 metadata provider.
-# android-stub=true remains enabled for non-Mapper Android dependencies, but
-# dep_android_mapper4 is explicitly discovered from the VNDK v34 pkg-config file.
-# Mapper5/GraphicBufferMapper remains disabled; this build targets HIDL Mapper4.
+# 5. Build the Group 1 driver on the unmodified Mesa Android-stub Gralloc path.
+# Do not inject the Android 15 Mapper4 AIDL/HIDL provider or any K60 four-plane
+# layout handling here: those are Groups 2 and 3 and will be tested separately.
 rm -rf "$MESA/build" "$WORK/install"
 meson setup "$MESA/build" "$MESA" \
     --cross-file "$WORK/android-aarch64.txt" \
@@ -741,9 +394,8 @@ meson setup "$MESA/build" "$MESA" \
     -Dfreedreno-kmds=kgsl \
     -Degl=disabled \
     -Dandroid-libbacktrace=disabled
-grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja" || die "IMapper4 source was not compiled into the build graph"
-grep -q 'USE_IMAPPER4_METADATA_API' "$MESA/build/build.ninja" || die "USE_IMAPPER4_METADATA_API was not enabled"
-echo "MESA_MAPPER4_BUILD_GRAPH=PASS"
+if grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja"; then die "Group 1-only build unexpectedly compiled the Mapper4 AIDL provider"; fi
+echo "GROUP1_MAPPER4_EXCLUSIONS=PASS"
 # Build only the deliverable Vulkan HAL target; Meson test() executables such
 # as fd5_layout otherwise enter the default build and are not part of the driver.
 ninja -C "$MESA/build" -j2 src/freedreno/vulkan/libvulkan_freedreno.so
@@ -774,18 +426,17 @@ Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
 ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
-Gralloc target: Android 15 VNDK v34 IMapper4/Gralloc4 metadata provider; platform C++ ABI std::__1; platform libc++.so.
+Gralloc target: pinned Mesa 27.0 Android-stub baseline; no custom Mapper4 AIDL v4 compatibility or VNDK provider injection.
 Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
-ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled
-QCOM HAL 0x124: four logical modifier planes map to the primary image DMA-BUF; FD1 remains private Gralloc metadata; FDL metadata/data offsets are reconstructed from QTI plane pairs.
-Logical P010 plane count remains 2; AHB modifier-layout scratch capacity is 4.
+Patch scope: Group 1 only — Qualcomm HAL 0x11f/0x124 P010 format recognition and Mesa MR !45721. Groups 2 and 3 are intentionally absent.
+Excluded: Android 15 Mapper4 AIDL v4 compatibility; HAL 0x124 four-plane FD0 remapping; four-plane layout validation and scratch-array expansion; FDL Y/UV metadata-offset remapping.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
   cd "$OUT"
-  zip -9 -q "K60_Turnip_P010_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
+  zip -9 -q "K60_Turnip_Group1_P010_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
 )
 echo "BUILD_RESULT=PASS"
 echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
