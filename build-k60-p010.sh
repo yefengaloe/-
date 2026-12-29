@@ -125,6 +125,29 @@ for rel, tokens in checks.items():
             raise SystemExit(f"MR !45721 content validation failed: {rel}: {token}")
 print("MR !45721 validation OK: all 8 expected changed files and P010 hardware/Vulkan handling markers are present.")
 PY
+
+# 3.4. Keep Mesa 27's Mapper4 source compatible with Android 15 AIDL v4.
+# ChromaSiting values 4/5 were added to the later AIDL v5 API; Android 15
+# VNDK v34 exposes AIDL v4 headers, so spell those stable numeric values
+# explicitly rather than referring to enumerators absent from the v34 header.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+replacements = {
+    "case ChromaSiting::COSITED_VERTICAL:": "case static_cast<ChromaSiting>(4):",
+    "case ChromaSiting::COSITED_BOTH:": "case static_cast<ChromaSiting>(5):",
+}
+for old, new in replacements.items():
+    if s.count(old) != 1:
+        raise SystemExit(f"Expected one Android 16-only enum reference: {old}; found {s.count(old)}")
+    s = s.replace(old, new, 1)
+p.write_text(s, encoding="utf-8")
+print("MAPPER4_CHROMA_SITING_AIDL_V4_COMPAT=PASS")
+PY
+grep -q 'static_cast<ChromaSiting>(4)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
+grep -q 'static_cast<ChromaSiting>(5)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
+
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
 git -C "$MESA" diff --check
 echo "PATCH_VALIDATION=PASS"
