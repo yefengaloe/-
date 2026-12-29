@@ -1,6 +1,7 @@
 #include <aidl/android/hardware/graphics/common/PlaneLayout.h>
 #include <android/hardware/graphics/mapper/4.0/IMapper.h>
 #include <android/hardware_buffer.h>
+#include <cutils/native_handle.h>
 #include <dlfcn.h>
 #include <errno.h>
 #include <gralloctypes/Gralloc4.h>
@@ -29,12 +30,12 @@ using get_native_handle_fn = const native_handle_view *(*)(const AHardwareBuffer
 
 static Error
 get_metadata(const android::sp<IMapper> &mapper,
-             const native_handle_view *handle,
+             const native_handle_t *handle,
              const MetadataType &type,
              android::hardware::hidl_vec<uint8_t> *metadata)
 {
    Error error = Error::NONE;
-   auto *native_handle = const_cast<native_handle_view *>(handle);
+   auto *native_handle = const_cast<native_handle_t *>(handle);
    auto ret = mapper->get(native_handle, type,
       [&](const auto &get_error, const auto &get_metadata) {
          error = get_error;
@@ -109,7 +110,7 @@ int main()
       return 12;
    }
 
-   const native_handle_view *handle = get_handle(buffer);
+   const native_handle_t *handle = get_handle(buffer);
    if (!handle || handle->numFds < 0 || handle->numFds > 32 ||
        handle->numInts < 0 || handle->numInts > 4096) {
       puts("AHB_NATIVE_HANDLE=INVALID");
