@@ -10,8 +10,6 @@ NDK_VERSION="r27d"
 ANDROID_API="35"
 VNDK_TAG="android-15.0.0_r27"
 VNDK_ARCHIVE_URL="https://android.googlesource.com/platform/prebuilts/vndk/v34/+archive/refs/tags/$VNDK_TAG/arm64.tar.gz"
-VNDK_TAG="android-15.0.0_r27"
-VNDK_ARCHIVE_URL="https://android.googlesource.com/platform/prebuilts/vndk/v34/+archive/refs/tags/$VNDK_TAG/arm64.tar.gz"
 mkdir -p "$WORK" "$OUT"
 WORK="$(cd "$WORK" && pwd)"
 OUT="$(cd "$OUT" && pwd)"
@@ -96,6 +94,7 @@ if s.count(anchor) != 1:
 s = s.replace(anchor, replacement, 1)
 p.write_text(s, encoding="utf-8")
 print("QCOM_P010_MAPPER4_PLANES_USE_PRIMARY_FD=PASS")
+PY
 
 # 3.55. Preserve Mesa's upstream Android Gralloc provider order.
 # Mapper4 stays ahead of the legacy QCOM perform() provider when available.
