@@ -909,9 +909,8 @@ cp "$LIB" "$OUT/libvulkan_freedreno.so"
 # hardware module filename (vulkan.<ro.hardware.vulkan>.so). The Mesa build
 # target is named libvulkan_freedreno.so, so patch only the installed HAL copy.
 patchelf --set-soname vulkan.adreno.so "$OUT/vulkan.adreno.so"
-ACTUAL_SONAME="$("$READELF" -d "$OUT/vulkan.adreno.so" | sed -n 's/.*Library soname: \\[(.*)\\]/\\1/p')"
-[[ "$ACTUAL_SONAME" == "vulkan.adreno.so" ]] || die "Android HAL SONAME mismatch: $ACTUAL_SONAME"
-echo "ANDROID_HAL_SONAME=PASS ($ACTUAL_SONAME)"
+"$READELF" -d "$OUT/vulkan.adreno.so" | grep -Fq 'Library soname: [vulkan.adreno.so]' || die "Android HAL SONAME mismatch"
+echo "ANDROID_HAL_SONAME=PASS (vulkan.adreno.so)"
 cat > "$OUT/build-info.txt" <<INFO
 Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
