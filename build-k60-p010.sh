@@ -197,8 +197,8 @@ basic_replacement = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
    }
 
    if (gr4->mapper == nullptr)"""
-if s.count(basic_anchor) != 1:
-    raise SystemExit(f"Mapper4 basic-info dispatch anchor mismatch: {s.count(basic_anchor)}")
+if s.count(basic_anchor) != 2:
+    raise SystemExit(f"Expected basic-info and color-info anchors before replacement; found {s.count(basic_anchor)}")
 s = s.replace(basic_anchor, basic_replacement, 1)
 
 color_anchor = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
