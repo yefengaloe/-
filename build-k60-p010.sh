@@ -287,6 +287,172 @@ grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/fre
 grep -q 'TP10/TIGHT external format is not supported' "$MESA/src/vulkan/runtime/vk_android.c" || die "TP10/TIGHT safety check missing"
 
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
+
+# 3.34. Qualcomm HAL 0x124 has four logical DRM planes inside FD0.
+# native_handle FD1 is the private Gralloc MetaData_t sidecar, not plane data.
+# Mesa's generic Mapper4 offset==0 heuristic otherwise routes the QTI metadata
+# planes to FD1. Keep every plane's backing FD on the primary image allocation.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+anchor = "   out->num_planes = layouts.size();\n\n   int fd_index = 0;"
+replacement = """   out->num_planes = layouts.size();
+
+   if (hnd->hal_format == 0x124) {
+      if (layouts.size() != 4 || hnd->handle->numFds < 1)
+         return -EINVAL;
+
+      for (uint32_t i = 0; i < layouts.size(); i++) {
+         out->strides[i] = layouts[i].strideInBytes;
+         out->offsets[i] = layouts[i].offsetInBytes;
+         out->fds[i] = hnd->handle->data[0];
+      }
+      return 0;
+   }
+
+   int fd_index = 0;"""
+if s.count(anchor) != 1:
+    raise SystemExit(f"Mapper4 QCOM P010 FD mapping anchor mismatch: {s.count(anchor)}")
+s = s.replace(anchor, replacement, 1)
+p.write_text(s, encoding="utf-8")
+print("QCOM_P010_MAPPER4_PLANES_USE_PRIMARY_FD=PASS")
+PY
+
+# 3.35. Allow exactly the known four-plane QCOM P010_UBWC layout through the
+# common Android explicit-layout helper. Other zero-offset/disjoint layouts
+# remain rejected.
+python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old = """   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
+   if (info.num_planes > max_planes)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
+   bool is_disjoint = false;
+   for (size_t i = 1; i < info.num_planes; i++) {
+      if (info.offsets[i] == 0) {
+         is_disjoint = true;
+         break;
+      }
+   }"""
+new = """   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
+   /* QCOM HAL 0x124 exposes [Y data, UV data, Y meta, UV meta].
+    * Plane 2's zero offset is the beginning of the same FD0 allocation,
+    * not a disjoint memory plane. Require this exact format/modifier/count
+    * signature and the expected offset pattern before allowing it.
+    */
+   const bool qcom_p010_ubwc =
+      in_hnd->hal_format == 0x124 &&
+      info.drm_fourcc == DRM_FORMAT_NV12 &&
+      info.modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
+      info.num_planes == 4 &&
+      info.offsets[0] > 0 && info.offsets[1] > 0 &&
+      info.offsets[2] == 0 && info.offsets[3] > 0;
+
+   if (info.num_planes > max_planes)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
+   bool is_disjoint = false;
+   for (size_t i = 1; i < info.num_planes; i++) {
+      if (info.offsets[i] == 0 && !qcom_p010_ubwc) {
+         is_disjoint = true;
+         break;
+      }
+   }"""
+if s.count(old) != 1:
+    raise SystemExit(f"vk_android QCOM four-plane validation anchor mismatch: {s.count(old)}")
+s = s.replace(old, new, 1)
+p.write_text(s, encoding="utf-8")
+print("QCOM_P010_4PLANE_VALIDATION=PASS")
+PY
+
+# 3.36. The modifier exposes four memory planes, while the Vulkan image itself
+# still has only two logical P010 planes. Keep TU_MAX_PLANE_COUNT (and the
+# tu_image.layout[3] storage) unchanged; enlarge only the AHB modifier-layout
+# scratch array.
+python3 - "$MESA/src/freedreno/vulkan/tu_image.h" "$MESA/src/freedreno/vulkan/tu_device.cc" <<'PY'
+import pathlib, sys
+header = pathlib.Path(sys.argv[1])
+device = pathlib.Path(sys.argv[2])
+s = header.read_text(encoding="utf-8")
+anchor = "#define TU_MAX_PLANE_COUNT 3"
+replacement = """#define TU_MAX_PLANE_COUNT 3
+#define TU_MAX_DRM_FORMAT_MODIFIER_PLANES 4"""
+if s.count(anchor) != 1:
+    raise SystemExit(f"tu_image.h max-plane anchor mismatch: {s.count(anchor)}")
+s = s.replace(anchor, replacement, 1)
+header.write_text(s, encoding="utf-8")
+
+s = device.read_text(encoding="utf-8")
+old = """      VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
+      VkSubresourceLayout a_plane_layouts[TU_MAX_PLANE_COUNT];
+      result = vk_android_get_ahb_layout(mem->vk.ahardware_buffer, &eci,
+                                         a_plane_layouts, TU_MAX_PLANE_COUNT);"""
+new = """      VkImageDrmFormatModifierExplicitCreateInfoEXT eci;
+      VkSubresourceLayout a_plane_layouts[TU_MAX_DRM_FORMAT_MODIFIER_PLANES];
+      result = vk_android_get_ahb_layout(
+         mem->vk.ahardware_buffer, &eci, a_plane_layouts,
+         TU_MAX_DRM_FORMAT_MODIFIER_PLANES);"""
+if s.count(old) != 1:
+    raise SystemExit(f"tu_device AHB layout scratch-array anchor mismatch: {s.count(old)}")
+s = s.replace(old, new, 1)
+device.write_text(s, encoding="utf-8")
+print("AHB_LAYOUT_SCRATCH_PLANES=4; TU_LOGICAL_PLANES=3")
+PY
+
+# 3.37. FDL takes the start of each logical plane's UBWC allocation, not the
+# data-plane offset. For QCOM P010 DX, pair data-plane pitch with metadata-plane
+# offset: Y uses plane2 offset 0; UV uses plane3 offset 36864. FDL then places
+# each data plane after its computed UBWC metadata, matching QCOM's layout.
+python3 - "$MESA/src/freedreno/vulkan/tu_image.cc" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+
+s = p.read_text(encoding="utf-8")
+loop = "   for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {"
+loop_replacement = """   const bool qcom_p010_ubwc_layout =
+      modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
+      image->vk.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 &&
+      plane_layouts != NULL;
+
+   for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {"""
+if s.count(loop) != 1:
+    raise SystemExit(f"tu_image plane loop anchor mismatch: {s.count(loop)}")
+s = s.replace(loop, loop_replacement, 1)
+
+old = """         plane_layout.offset = plane_layouts[i].offset;
+         plane_layout.pitch = plane_layouts[i].rowPitch;"""
+new = """         if (qcom_p010_ubwc_layout) {
+            /* Mapper4 plane order is Y data, UV data, Y meta, UV meta.
+             * FDL's explicit offset is the start of the UBWC allocation;
+             * its data offset is derived by adding the metadata size.
+             */
+            plane_layout.offset = plane_layouts[i + 2].offset;
+            plane_layout.pitch = plane_layouts[i].rowPitch;
+         } else {
+            plane_layout.offset = plane_layouts[i].offset;
+            plane_layout.pitch = plane_layouts[i].rowPitch;
+         }"""
+if s.count(old) != 1:
+    raise SystemExit(f"tu_image explicit plane-layout assignment anchor mismatch: {s.count(old)}")
+s = s.replace(old, new, 1)
+p.write_text(s, encoding="utf-8")
+print("QCOM_P010_UBWC_FDL_LAYOUT=PASS")
+PY
+
+# Verify all pieces of the special-case path are present.
+grep -q 'qcom_p010_ubwc' "$MESA/src/vulkan/runtime/vk_android.c" || die "QCOM 4-plane layout exception missing"
+grep -q 'TU_MAX_DRM_FORMAT_MODIFIER_PLANES 4' "$MESA/src/freedreno/vulkan/tu_image.h" || die "AHB four-plane scratch capacity missing"
+grep -q 'plane_layouts\[i + 2\]\.offset' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "QCOM FDL metadata-offset remap missing"
+grep -q 'hnd->handle->data\[0\]' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "QCOM primary-FD plane mapping missing"
+echo "QCOM_P010_AHB_LAYOUT_PIPELINE=PASS"
+
 git -C "$MESA" diff --check
 echo "PATCH_VALIDATION=PASS"
 git -C "$MESA" diff --stat
