@@ -402,6 +402,7 @@ p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
 loop = "   for (uint32_t i = 0; i < tu6_plane_count(image->vk.format); i++) {"
 loop_replacement = """   const bool qcom_p010_ubwc_layout =
+      vk_image_is_android_hardware_buffer(&image->vk) &&
       modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
       image->vk.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 &&
       plane_layouts != NULL;
@@ -435,6 +436,7 @@ PY
 grep -q 'qcom_p010_ubwc' "$MESA/src/vulkan/runtime/vk_android.c" || die "QCOM 4-plane layout exception missing"
 grep -q 'TU_MAX_DRM_FORMAT_MODIFIER_PLANES 4' "$MESA/src/freedreno/vulkan/tu_image.h" || die "AHB four-plane scratch capacity missing"
 grep -q 'plane_layouts\[i + 2\]\.offset' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "QCOM FDL metadata-offset remap missing"
+grep -q 'vk_image_is_android_hardware_buffer(&image->vk)' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "QCOM FDL remap is not AHB-scoped"
 grep -q 'hnd->handle->data\[0\]' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "QCOM primary-FD plane mapping missing"
 echo "QCOM_P010_AHB_LAYOUT_PIPELINE=PASS"
 
