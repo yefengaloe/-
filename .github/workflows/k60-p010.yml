@@ -1,0 +1,47 @@
+name: K60 Turnip P010 Android build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "build-k60-p010.sh"
+      - ".github/workflows/k60-p010.yml"
+      - "BUILD_PLAN.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-arm64:
+    name: Mesa 27 P010 / Android 15 / KGSL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout build recipe
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git curl unzip zip ninja-build flex bison \
+            glslang-tools pkg-config python3-pip
+          python3 -m pip install --user --break-system-packages \
+            meson mako pyyaml packaging
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build and validate Turnip
+        run: bash ./build-k60-p010.sh
+
+      - name: Upload standalone driver artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: K60-Turnip-P010-Mesa27-Android15
+          path: |
+            out/vulkan.adreno.so
+            out/libvulkan_freedreno.so
+            out/K60_Turnip_P010_Mesa27.0_8e3d04e.zip
+            out/build-info.txt
+          if-no-files-found: error
+          retention-days: 14
