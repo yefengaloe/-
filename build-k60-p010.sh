@@ -197,8 +197,11 @@ LIB="$(find "$WORK/install" -type f -name 'libvulkan_freedreno.so' -print -quit)
 [[ -n "$LIB" && -s "$LIB" ]] || die "libvulkan_freedreno.so was not installed"
 READELF="$NDK_BIN/llvm-readelf"
 "$READELF" -h "$LIB" | grep -q 'AArch64' || die "Output is not ELF AArch64"
-"$READELF" --dyn-syms --wide "$LIB" | grep -q 'vk_icdGetInstanceProcAddr' || die "Vulkan ICD entry point missing"
-"$READELF" --dyn-syms --wide "$LIB" | grep -q 'HMI' || die "Android HAL module symbol HMI missing"
+# Android platform builds are Vulkan HAL modules, not desktop Vulkan ICDs.
+# Android's loader resolves HAL_MODULE_INFO_SYM_AS_STR ("HMI") via dlsym().
+"$NDK_BIN/llvm-nm" -D --defined-only "$LIB" | awk '{print $NF}' | grep -Fxq 'HMI' || die "Android Vulkan HAL symbol HMI missing"
+"$READELF" -d "$LIB" | grep -q 'SONAME' || die "ELF SONAME missing"
+echo "ANDROID_HAL_SYMBOLS=PASS (HMI present; ICD vk_icdGetInstanceProcAddr intentionally not required)"
 
 cp "$LIB" "$OUT/vulkan.adreno.so"
 cp "$LIB" "$OUT/libvulkan_freedreno.so"
@@ -211,8 +214,8 @@ Gralloc target: Qualcomm legacy gralloc + Mapper 4.0; no IMapper5-only backend
 Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
-ELF validation: AArch64 + vk_icdGetInstanceProcAddr + HMI passed
-Package note: standalone driver payload only; not a replacement for the user's complete KernelSU module.
+ELF validation: AArch64 + Android HAL HMI + SONAME passed
+Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
   cd "$OUT"
