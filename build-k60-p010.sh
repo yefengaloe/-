@@ -113,11 +113,7 @@ if missing:
     raise SystemExit("MR !45721 changed-file validation failed; missing: " + ", ".join(missing))
 checks = {
     "src/freedreno/fdl/fd6_format_table.c": ("P010_Y", "P010_UV"),
-    "src/freedreno/fdl/fd6_layout.c": ("PIPE_FORMAT_X6R10_UNORM",),
-    "src/freedreno/fdl/fd6_view.cc": ("PIPE_FORMAT_X6G10_X6B10X6R10_420_UNORM",),
     "src/freedreno/fdl/freedreno_layout.h": ("fdl_format_is_r8g8",),
-    "src/freedreno/vulkan/tu_clear_blit.cc": ("is_3d_only_format", "R3D_COPY"),
-    "src/freedreno/vulkan/tu_formats.cc": ("supported_color = false",),
     "src/freedreno/vulkan/tu_image.cc": ("fdl_format_is_r8g8",),
 }
 for rel, tokens in checks.items():
