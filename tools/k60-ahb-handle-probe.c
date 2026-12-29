@@ -1,20 +1,11 @@
 #include <android/hardware_buffer.h>
+#include <vndk/hardware_buffer.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
-
-/* native_handle_t is opaque in the public NDK API. Its stable ABI header is:
- * int version; int numFds; int numInts; int data[numFds + numInts];
- */
-struct native_handle_view {
-    int version;
-    int numFds;
-    int numInts;
-    int data[];
-};
 
 static void inspect_fd(const char *tag, int fd)
 {
@@ -75,15 +66,12 @@ int main(void)
            actual.width, actual.height, actual.layers, actual.format,
            actual.stride, (unsigned long long)actual.usage);
 
-    const void *opaque = (const void *)AHardwareBuffer_getNativeHandle(buffer);
-    if (!opaque) {
+    const native_handle_t *handle = AHardwareBuffer_getNativeHandle(buffer);
+    if (!handle) {
         printf("AHB_NATIVE_HANDLE=NULL\n");
         AHardwareBuffer_release(buffer);
         return 2;
     }
-
-    const struct native_handle_view *handle =
-        (const struct native_handle_view *)opaque;
 
     printf("AHB_NATIVE_HANDLE_VERSION=%d\n", handle->version);
     printf("AHB_NATIVE_HANDLE_NUM_FDS=%d\n", handle->numFds);
