@@ -292,6 +292,44 @@ echo "PATCH_VALIDATION=PASS"
 git -C "$MESA" diff --stat
 git -C "$MESA" diff --name-only
 
+# 3.55. Preserve the Qualcomm-native Gralloc path as the preferred provider.
+# Mesa normally probes Mapper4 before QCOM when USE_IMAPPER4_METADATA_API is
+# enabled. On this Qualcomm target that changes buffer metadata handling for
+# every imported AHardwareBuffer, not only P010. Keep QCOM first; Mapper4 is
+# only selected when the Qualcomm-native provider cannot be created.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old = """   /* Prefer the CrOS API as it is significantly faster than IMapper4 */
+   {.type = U_GRALLOC_TYPE_CROS, .create = u_gralloc_cros_api_create},
+#ifdef USE_IMAPPER4_METADATA_API
+   {.type = U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create},
+#endif /* USE_IMAPPER4_METADATA_API */
+   {.type = U_GRALLOC_TYPE_LIBDRM, .create = u_gralloc_libdrm_create},
+   {.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create},
+   {.type = U_GRALLOC_TYPE_FALLBACK, .create = u_gralloc_fallback_create},
+"""
+new = """   /* Keep the vendor-native Qualcomm metadata path ahead of generic Mapper4.
+    * Mapper4 may still serve as a provider fallback when QCOM is unavailable.
+    */
+   {.type = U_GRALLOC_TYPE_CROS, .create = u_gralloc_cros_api_create},
+   {.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create},
+#ifdef USE_IMAPPER4_METADATA_API
+   {.type = U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create},
+#endif /* USE_IMAPPER4_METADATA_API */
+   {.type = U_GRALLOC_TYPE_LIBDRM, .create = u_gralloc_libdrm_create},
+   {.type = U_GRALLOC_TYPE_FALLBACK, .create = u_gralloc_fallback_create},
+"""
+if s.count(old) != 1:
+    raise SystemExit(f"Expected one u_gralloc provider-priority block, found {s.count(old)}")
+s = s.replace(old, new, 1)
+p.write_text(s, encoding="utf-8")
+if s.index("U_GRALLOC_TYPE_QCOM") > s.index("U_GRALLOC_TYPE_GRALLOC4"):
+    raise SystemExit("QCOM provider is not ahead of Mapper4")
+print("QCOM_GRALLOC_PRIORITY=PASS")
+PY
+
 # 3.5. Prepare Android 15 VNDK headers/libraries for real IMapper4.
 # Keep android-stub=true for the legacy Android helpers, but explicitly expose
 # the Mapper4 dependency so Mesa can compile u_gralloc_imapper4_api.cpp.
