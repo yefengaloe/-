@@ -2,7 +2,7 @@ name: K60 Turnip P010 Android build
 
 on:
   push:
-    branches: [main]
+    branches: [main, run46-p010-ahb-scope]
     paths:
       - "build-k60-p010.sh"
       - ".github/workflows/k60-p010.yml"
