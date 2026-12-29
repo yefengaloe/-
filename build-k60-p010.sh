@@ -433,7 +433,7 @@ ZLIB_LIB="$(find -L "$NDK_SYSROOT/usr/lib/aarch64-linux-android" -name libz.so -
 [[ -n "$ZLIB_LIB" && -s "$ZLIB_LIB" ]] || die "NDK ARM64 libz.so missing"
 ZLIB_LIB="$(readlink -f "$ZLIB_LIB")"
 ZLIB_LIBDIR="$(dirname "$ZLIB_LIB")"
-ZLIB_VERSION="$(sed -n 's/^#define ZLIB_VERSION "\\(.*\\)"/\\1/p' "$NDK_SYSROOT/usr/include/zlib.h" | head -n 1)"
+ZLIB_VERSION="$(sed -n 's/^#define ZLIB_VERSION "\(.*\)"/\1/p' "$NDK_SYSROOT/usr/include/zlib.h" | head -n 1)"
 [[ -n "$ZLIB_VERSION" ]] || die "Could not parse NDK zlib version"
 cat > "$MAPPER_PCDIR/zlib.pc" <<PC
 prefix=$NDK_SYSROOT/usr
