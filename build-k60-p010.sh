@@ -365,6 +365,7 @@ Version: $ZLIB_VERSION
 Libs: -L$ZLIB_LIBDIR -lz
 Cflags: -I$NDK_SYSROOT/usr/include
 PC
+export PKG_CONFIG_PATH="$PKGCONFIG_DIR${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 pkg-config --modversion zlib | grep -Fxq "$ZLIB_VERSION" || die "Android zlib pkg-config override failed"
 echo "ANDROID_ZLIB_TARGET=$ZLIB_LIB"
 
