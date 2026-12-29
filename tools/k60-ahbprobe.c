@@ -5,9 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
 static int has_extension(const VkExtensionProperties *props, uint32_t count,
                          const char *name)
@@ -53,21 +50,6 @@ static void probe_ahb(PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_props,
            actual.stride, (unsigned long long)actual.usage);
 
     /* First isolate raw AHB/DMA-BUF import from Gralloc format metadata. */
-    const native_handle_t *native = AHardwareBuffer_getNativeHandle(buffer);
-    printf("NATIVE_HANDLE_FDS=%d INTS=%d\n",
-           native ? native->numFds : -1, native ? native->numInts : -1);
-    if (native && native->numFds > 0) {
-        int fd = native->data[0];
-        struct stat st = {0};
-        int stat_result = fstat(fd, &st);
-        printf("NATIVE_FD0=%d FSTAT_RESULT=%d MODE=0%o SIZE=%lld\n",
-               fd, stat_result, stat_result == 0 ? (unsigned)st.st_mode : 0,
-               stat_result == 0 ? (long long)st.st_size : -1LL);
-        int max_ints = native->numInts < 8 ? native->numInts : 8;
-        for (int i = 0; i < max_ints; ++i)
-            printf("NATIVE_INT_%d=0x%x\n", i, (unsigned)native->data[native->numFds + i]);
-    }
-
     VkAndroidHardwareBufferPropertiesANDROID raw_props = {
         .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
         .pNext = NULL,
