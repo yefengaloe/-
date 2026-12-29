@@ -213,26 +213,8 @@ color_anchor = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
    if (gr4->mapper == nullptr)"""
 color_replacement = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
 
-   /* Match the legacy QCOM provider's default color metadata for all
-    * non-P010_UBWC buffers. Mapper4 color metadata is only needed for 0x124.
-    */
    if (!hnd || !hnd->handle)
       return -EINVAL;
-
-   if (hnd->hal_format != 0x124 && gr4->qcom_fallback) {
-      struct u_gralloc_buffer_basic_info qcom_info = {};
-      int qcom_ret = gr4->qcom_fallback->ops.get_buffer_basic_info(
-         gr4->qcom_fallback, hnd, &qcom_info);
-      if (qcom_ret == 0) {
-         out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601;
-         out->sample_range = __DRI_YUV_NARROW_RANGE;
-         out->horizontal_siting = __DRI_YUV_CHROMA_SITING_0_5;
-         out->vertical_siting = __DRI_YUV_CHROMA_SITING_0_5;
-         return 0;
-      }
-      mesa_logi("K60 hybrid: QCOM color-info fallback for HAL 0x%x after basic-info error %d",
-                hnd->hal_format, qcom_ret);
-   }
 
    if (gr4->mapper == nullptr) {
       out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601;
@@ -523,6 +505,7 @@ grep -q 'qcom_fallback->ops.get_buffer_basic_info' "$MESA/src/util/u_gralloc/u_g
 grep -q 'trying Mapper4' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Mapper4 fallback on QCOM basic-info failure missing"
 grep -q 'mapper4_query_buffer_color_info' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Mapper4 color-info fallback path missing"
 grep -q 'mapper4_set_default_color_info' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Safe default color-info initialization missing"
+if grep -q 'QCOM color-info fallback for HAL' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp"; then die "Duplicate QCOM color-info query remains in raw Mapper4 helper"; fi
 if grep -q 'base.ops.get_front_rendering_usage = mapper4_get_front_rendering_usage' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp"; then die "Mapper4 FRONT_BUFFER behavior unexpectedly enabled"; fi
 echo "MAPPER4_HYBRID_DISPATCH_VALIDATION=PASS"
 echo "ITEM3_EXCLUSION_VALIDATION=PASS"
