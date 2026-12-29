@@ -1,5 +1,17 @@
 # Redmi K60 Turnip P010_UBWC AHardwareBuffer fix
 
+## Run46: restore Mesa 27.0 generic image behavior
+
+Run46 is based on the pinned upstream Mesa commit above and keeps the P010/Mapper4/AHB compatibility work described in this plan. The generic Turnip image path is narrowed back toward upstream behavior:
+
+- The upstream `QCOM_COMPRESSED` modifier selection and force-UBWC behavior remain unchanged.
+- `QCOM_COMPRESSED | QCOM_DX` is accepted only when the Vulkan image is a P010 two-plane image backed by an AndroidHardwareBuffer. Both modifier-list and explicit-modifier paths apply this gate.
+- The Android external-format resolver maps NV12 to P010 only for HAL format `0x124` with the exact device-observed combined DX UBWC modifier. Other NV12 buffers are not reinterpreted as P010 merely because their modifier contains DX.
+- HAL `0x124` with an unexpected modifier fails closed. The TP10/QCOM_TIGHT path remains rejected.
+- Mapper4 four-plane FD0 handling, exact four-plane layout validation, the four-entry AHB modifier-layout scratch array, and the AHB/P010 FDL metadata-offset remap remain in place.
+
+This is a source-level regression narrowing, not yet a device-validated fix for the System UI artifacts. CI build success will establish that the source patch applies and compiles; it cannot prove SurfaceFlinger runtime behavior or Dolby Vision playback. The device must still be tested with the existing rollback path.
+
 Target: Redmi K60 / mondrian / SM8475 / Adreno 730  
 Android: 15 / API 35 / ARM64 / KGSL  
 Mesa base: `8e3d04e2f43534626f4da7ebb71e363e4bc3071c` (27.0.0-devel)  
