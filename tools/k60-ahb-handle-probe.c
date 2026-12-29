@@ -86,7 +86,9 @@ int main(void)
         : NULL;
     printf("AHB_NATIVE_HANDLE_API=%s\n", get_handle ? "AVAILABLE" : "MISSING");
     if (!get_handle) {
-        printf("AHB_NATIVE_HANDLE_DLSYM_ERROR=%s\n", dlerror() ? dlerror() : "unknown");
+        const char *dl_error = dlerror();
+        printf("AHB_NATIVE_HANDLE_DLSYM_ERROR=%s\n",
+               dl_error ? dl_error : "unknown");
         if (nativewindow)
             dlclose(nativewindow);
         AHardwareBuffer_release(buffer);
