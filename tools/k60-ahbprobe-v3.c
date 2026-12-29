@@ -45,7 +45,7 @@ static void probe_import_image(VkPhysicalDevice physical, VkDevice device,
 
     VkPhysicalDeviceExternalImageFormatInfo external_image_info = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
-        .pNext = &external_format,
+        .pNext = NULL,
         .handleType =
             VK_EXTERNAL_MEMORY_HANDLE_TYPE_ANDROID_HARDWARE_BUFFER_BIT_ANDROID,
     };
@@ -175,7 +175,7 @@ static void probe_import_image(VkPhysicalDevice physical, VkDevice device,
         .components = format_props->samplerYcbcrConversionComponents,
         .xChromaOffset = format_props->suggestedXChromaOffset,
         .yChromaOffset = format_props->suggestedYChromaOffset,
-        .chromaFilter = VK_FILTER_LINEAR,
+        .chromaFilter = VK_FILTER_NEAREST,
         .forceExplicitReconstruction = VK_FALSE,
     };
     vr = vkCreateSamplerYcbcrConversion(
@@ -219,8 +219,8 @@ static void probe_import_image(VkPhysicalDevice physical, VkDevice device,
         .sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
         .pNext = &conversion_chain,
         .flags = 0,
-        .magFilter = VK_FILTER_LINEAR,
-        .minFilter = VK_FILTER_LINEAR,
+        .magFilter = VK_FILTER_NEAREST,
+        .minFilter = VK_FILTER_NEAREST,
         .mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST,
         .addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
         .addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
@@ -238,7 +238,7 @@ static void probe_import_image(VkPhysicalDevice physical, VkDevice device,
     vr = vkCreateSampler(device, &sampler_info, NULL, &sampler);
     printf("AHB_VK_SAMPLER_RESULT=%d\n", vr);
     if (vr == VK_SUCCESS)
-        printf("AHB_VK_IMAGE_IMPORT_PIPELINE=PASS\n");
+        printf("AHB_VK_IMPORT_OBJECTS_RESULT=PASS\n");
 
 cleanup:
     if (sampler != VK_NULL_HANDLE)
