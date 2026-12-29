@@ -35,25 +35,15 @@ jobs:
           READELF="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
           test -x "$CC"
           mkdir -p out
-          VNDK_DIR="$RUNNER_TEMP/android-vndk-v34-arm64"
-          VNDK_ZIP="$RUNNER_TEMP/android-vndk-v34-arm64.tar.gz"
-          curl -fL --retry 3 \
-            "https://android.googlesource.com/platform/prebuilts/vndk/v34/+archive/refs/tags/android-15.0.0_r27/arm64.tar.gz" \
-            -o "$VNDK_ZIP"
-          mkdir -p "$VNDK_DIR"
-          tar -xzf "$VNDK_ZIP" -C "$VNDK_DIR"
-          VNDK_SHARED="$VNDK_DIR/arch-arm64-armv8-a/shared"
-          VNDK_CFLAGS="-I$VNDK_DIR/include/frameworks/native/libs/nativewindow/include -I$VNDK_DIR/include/system/core/libcutils/include"
-          test -s "$VNDK_SHARED/libnativewindow.so"
           "$CC" -std=c11 -O2 -fPIE -pie -Wall -Wextra \
             tools/k60-ahbprobe.c -o out/k60-ahbprobe \
             -lvulkan -landroid
           "$CC" -std=c11 -O2 -fPIE -pie -Wall -Wextra \
             tools/k60-ahbprobe-v3.c -o out/k60-ahbprobe-v3 \
             -lvulkan -landroid
-          "$CC" -std=c11 -O2 -fPIE -pie -Wall -Wextra $VNDK_CFLAGS \
+          "$CC" -std=c11 -O2 -fPIE -pie -Wall -Wextra \
             tools/k60-ahb-handle-probe.c -o out/k60-ahb-handle-probe \
-            -L"$VNDK_SHARED" -Wl,-rpath-link,"$VNDK_SHARED" -landroid -lnativewindow
+            -landroid -ldl
           for probe in out/k60-ahbprobe out/k60-ahbprobe-v3 out/k60-ahb-handle-probe; do
             file "$probe"
             "$READELF" -h "$probe" | grep -E "Class:|Machine:|Type:"
