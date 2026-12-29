@@ -152,8 +152,8 @@ while IFS= read -r -d '' so; do
     ln -sf "$so" "$MAPPER_LIBDIR/$(basename "$so")"
 done < <(find "$VNDK_SHARED" -type f -name '*.so' -print0)
 
-for lib in android.hardware.graphics.mapper@4.0 libgralloctypes libhidlbase; do
-    [[ -s "$MAPPER_LIBDIR/lib$lib.so" ]] || die "VNDK library missing: lib$lib.so"
+for lib in android.hardware.graphics.mapper@4.0.so libgralloctypes.so libhidlbase.so; do
+    [[ -s "$MAPPER_LIBDIR/$lib" ]] || die "VNDK library missing: $lib"
 done
 
 # Include exports from the Mapper4 and libgralloctypes VNDK modules.
@@ -204,11 +204,13 @@ for header in \
 done
 
 MAPPER_LIBS="-L$MAPPER_LIBDIR -Wl,-rpath-link,$MAPPER_LIBDIR"
-for lib in \
-    android.hardware.graphics.mapper@4.0 \
-    gralloctypes hidlbase hwbinder utils base cutils log binder_ndk \
-    android.hardware.graphics.common@1.2 android.hidl.base@1.0; do
+# HIDL interface modules do not use the usual lib<name>.so filename.
+MAPPER_LIBS+=" $MAPPER_LIBDIR/android.hardware.graphics.mapper@4.0.so"
+for lib in gralloctypes hidlbase hwbinder utils base cutils log binder_ndk; do
     [[ -s "$MAPPER_LIBDIR/lib$lib.so" ]] && MAPPER_LIBS+=" -l$lib"
+done
+for lib in android.hardware.graphics.common@1.2 android.hidl.base@1.0; do
+    [[ -s "$MAPPER_LIBDIR/$lib.so" ]] && MAPPER_LIBS+=" $MAPPER_LIBDIR/$lib.so"
 done
 cat > "$MAPPER_PCDIR/android.hardware.graphics.mapper.pc" <<PC
 prefix=$VNDK_ROOT
