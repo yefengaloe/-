@@ -286,15 +286,39 @@ grep -q 'TP10/TIGHT external format is not supported' "$MESA/src/vulkan/runtime/
 
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
 
+python3 - "$MESA" <<'PY'
+import pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[1])
+changed = set(subprocess.check_output(
+    ["git", "-C", str(root), "diff", "--name-only"], text=True
+).splitlines())
+expected = {
+    "src/freedreno/ci/freedreno-a702-fails.txt",
+    "src/freedreno/vulkan/tu_clear_blit.cc",
+    "src/freedreno/fdl/freedreno_layout.h",
+    "src/freedreno/vulkan/tu_image.cc",
+    "src/freedreno/fdl/fd6_layout.c",
+    "src/freedreno/vulkan/tu_formats.cc",
+    "src/freedreno/fdl/fd6_format_table.c",
+    "src/freedreno/fdl/fd6_view.cc",
+    "src/util/u_gralloc/u_gralloc_internal.c",
+    "src/vulkan/runtime/vk_android.c",
+}
+if changed != expected:
+    raise SystemExit(
+        "Group 1 source scope mismatch; unexpected=" +
+        ", ".join(sorted(changed - expected)) +
+        "; missing=" + ", ".join(sorted(expected - changed))
+    )
+print("GROUP1_SOURCE_SCOPE=PASS (only Qualcomm P010 recognition + MR !45721)")
+PY
 git -C "$MESA" diff --check
 echo "PATCH_VALIDATION=PASS"
 git -C "$MESA" diff --stat
 git -C "$MESA" diff --name-only
 
-# 3.55. Preserve Mesa's upstream Android Gralloc provider order.
-# Mapper4 stays ahead of the legacy QCOM perform() provider when available.
-# The P010-specific FD0 handling lives in u_gralloc_imapper4_api.cpp, so it
-# does not require replacing the global provider or wrapping QCOM Gralloc.
+# Verify the upstream Android Gralloc provider table has not been modified.
+# Group 1 does not alter provider priority or add a Mapper4-specific wrapper.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" <<'PY'
 import pathlib, sys
 s = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
@@ -322,6 +346,8 @@ CXX="$NDK_BIN/aarch64-linux-android$ANDROID_API-clang++"
 
 # Override host pkg-config's zlib with the Android NDK ARM64 sysroot library.
 NDK_SYSROOT="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+PKGCONFIG_DIR="$WORK/pkgconfig"
+mkdir -p "$PKGCONFIG_DIR"
 
 ZLIB_LIB="$(find -L "$NDK_SYSROOT/usr/lib/aarch64-linux-android" -name libz.so -print 2>/dev/null | sort -V | tail -n 1)"
 [[ -n "$ZLIB_LIB" && -s "$ZLIB_LIB" ]] || die "NDK ARM64 libz.so missing"
