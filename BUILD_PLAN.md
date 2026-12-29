@@ -4,7 +4,7 @@ Target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android: 15 / API 35 / ARM64 / KGSL  
 Mesa base: `8e3d04e2f43534626f4da7ebb71e363e4bc3071c` (27.0.0-devel)  
 P010 hardware support: Mesa MR !45721  
-Build toolchain: NDK r27d + Android 15 VNDK v34 (AIDL/HIDL Mapper4)
+Build toolchain: NDK r27d + Android 15 VNDK v34 (HIDL Mapper4 + Gralloc4 metadata)
 
 ## Device-observed K60 HAL 0x124 layout
 
@@ -14,39 +14,51 @@ A read-only Mapper4 probe ran on the actual device using a 128x128 `HAL_PIXEL_FO
 - DRM modifier: `0x0500000000000003` = `QCOM_COMPRESSED | QCOM_DX`
 - Plane count: 4
 - Native handle FDs: FD0 size 57344; FD1 size 32768; distinct DMA-BUF objects.
-- Plane 0: offset 4096, stride 256, size 32768; Y data.
-- Plane 1: offset 40960, stride 256, size 16384; UV data.
+- Plane 0: offset 4096, stride 256, size 32768; Y image data.
+- Plane 1: offset 40960, stride 256, size 16384; UV image data.
 - Plane 2: offset 0, stride 64, size 4096; QTI metadata component; Y UBWC metadata.
 - Plane 3: offset 36864, stride 64, size 4096; QTI metadata component; UV UBWC metadata.
 
-The four logical DRM planes all belong to the primary image allocation FD0. In Qualcomm's private handle, FD1 is the separate `fd_metadata` sidecar used for private `MetaData_t`; it is not the backing storage for DRM modifier planes. The four image-plane regions exactly cover FD0:
-`[0,4096) metadata Y`, `[4096,36864) Y data`, `[36864,40960) metadata UV`, `[40960,57344) UV data`.
+The four logical DRM modifier planes all belong to the primary image allocation FD0. FD1 is Qualcomm Gralloc's private `fd_metadata` sidecar, not the backing storage for the four DRM modifier planes. The regions in FD0 match:
+`[0,4096) Y metadata`, `[4096,36864) Y data`, `[36864,40960) UV metadata`, `[40960,57344) UV data`.
 
-## Fix implemented in the build recipe
+## Implemented code path
 
-1. Keep the Qualcomm P010 UBWC four-plane metadata from Mapper4, including the combined DX modifier.
-2. In the Mapper4 provider, HAL 0x124 maps all four `u_gralloc_buffer_basic_info.fds[]` entries to native-handle FD0. This avoids Mesa's generic `offset == 0` FD-switch heuristic incorrectly assigning QTI metadata planes to FD1.
-3. In the common Vulkan Android layout helper, allow the zero-offset plane only for the narrowly validated HAL 0x124 + NV12 + QCOM_COMPRESSED|QCOM_DX + four-plane signature, with all plane FDs equal to FD0. Other disjoint/zero-offset layouts remain rejected.
-4. Keep `TU_MAX_PLANE_COUNT=3` and `tu_image.layout[3]` unchanged: the Vulkan P010 image still has two logical image planes. Add a separate four-entry scratch capacity only for Android DRM modifier layout metadata.
-5. For this QCOM P010 DX layout, pass the QTI metadata-plane offsets (planes 2 and 3) and the image-plane pitches (planes 0 and 1) to FDL. FDL then derives the UBWC metadata regions and image data offsets:
-   - Y: metadata offset 0, data offset 4096.
-   - UV: metadata offset 36864, data offset 40960.
-6. Continue to reject the different `QCOM_TIGHT` / TP10 representation; do not reinterpret it as P010.
+1. HAL 0x124 is decoded as P010 UBWC using `DRM_FORMAT_NV12` plus `QCOM_COMPRESSED | QCOM_DX`.
+2. The QCOM Gralloc provider remains preferred for ordinary buffers. Only HAL `0x11f/0x124` basic-info and color-info queries are delegated to a separately created Mapper4 provider.
+3. For HAL 0x124, Mapper4 metadata plane FD entries are all mapped to native-handle FD0. The generic Mapper4 `offset == 0` FD-switch heuristic is not used for this vendor-specific format.
+4. The common Vulkan Android layout helper permits the four-plane zero-offset signature only when HAL format, DRM fourcc, combined modifier, plane count, per-plane FDs and offset pattern all match. The four FDs must all equal native-handle FD0. Other disjoint/zero-offset layouts remain rejected.
+5. The AHB modifier-layout scratch array is four entries. The Vulkan P010 image itself remains two logical planes; `TU_MAX_PLANE_COUNT` and `tu_image.layout[3]` storage are not enlarged.
+6. FDL receives the QTI metadata offsets (planes 2 and 3) paired with the image pitches (planes 0 and 1):
+   - Y: metadata offset 0, data offset computed by FDL as 4096.
+   - UV: metadata offset 36864, data offset computed by FDL as 40960.
+7. This FDL remapping is additionally scoped to Android HardwareBuffer images, combined DX UBWC modifier, P010 Vulkan format and a non-null explicit plane layout. Normal explicit-layout P010 images are not affected.
+8. `QCOM_TIGHT` / TP10 remains explicitly rejected rather than reinterpreted as P010.
 
 No second image BO or extra UBWC IOVA is created. FD1 remains the vendor-private Gralloc metadata sidecar.
 
-## Build status
+## Latest CI result
 
-The GitHub Actions build completed successfully for the above patch set:
+Latest source commit: `637287851b1c970e6775cc4bbca742651f5c1d49`  
+GitHub Actions run: [#39](https://github.com/yefengaloe/-/actions/runs/52604424779) — successful.  
+Checks: patch validation, QCOM P010 FD mapping, exact four-plane validation, separate AHB scratch capacity, AHB-only FDL remapping, Mapper4 build graph, Android AArch64 ELF, Android HAL `HMI` symbol and SONAME all passed.
 
-- Android AArch64 build: PASS.
-- Mapper4 source and dependency in Meson build graph: PASS.
-- QCOM P010 four-plane path patch checks: PASS.
-- Android Vulkan HAL `HMI` symbol and ELF checks: PASS.
-- Driver SHA-256: `bea28588d33346a9ae580baa7a275d46410a8a34aa6e6eeb6a95e7a4d5ef6aba`.
+Final `vulkan.adreno.so` SHA-256:
 
-This confirms source application, compilation, and ELF packaging only. It does **not** yet prove successful import/sampling on the K60 or a fix for the original Dolby Vision RenderEngine crash. Device-side Vulkan AHB import, image binding, sampler creation, and an actual Bilibili Dolby Vision playback test remain outstanding.
+`5bbe938aa140230b21468b573b652b908a187c05079ee10f670123f78a0f1a2b`
 
-## Rollback and delivery note
+The artifact is a standalone Android Vulkan HAL payload, not a full KernelSU module. It has not yet been installed and validated on the K60. CI success proves source application, cross-compilation and ELF checks; it does not prove runtime AHB memory import, image binding, view/sampler creation, real buffer sampling or resolution of the original Bilibili Dolby Vision RenderEngine crash.
 
-The build output is a standalone Android Vulkan HAL payload (`vulkan.adreno.so`) plus build metadata, not a complete KernelSU module. Preserve the current known-good vendor/Turnip driver and use a controlled rollback path before any device-side test. Do not treat the CI artifact as a ready-to-flash full module.
+## Next device validation
+
+After staging this exact binary through a recoverable driver override and confirming its active SHA-256, rerun the existing `k60-ahbprobe-v3` against HAL `0x124`. Required success results are:
+
+- `AHB_VK_FORMAT_PROPERTIES_RESULT=0`
+- `AHB_VK_IMAGE_CREATE_RESULT=0`
+- `AHB_VK_IMPORT_MEMORY_RESULT=0`
+- `AHB_VK_BIND_IMAGE_RESULT=0`
+- `AHB_VK_YCBCR_CONVERSION_RESULT=0`
+- `AHB_VK_IMAGE_VIEW_RESULT=0`
+- `AHB_VK_SAMPLER_RESULT=0`
+
+Only after these pass should the next step be a controlled Bilibili Dolby Vision playback test with logcat capture. Preserve the known-good driver for rollback. Do not replace vendor files directly or treat the standalone artifact as an installable KernelSU module.
