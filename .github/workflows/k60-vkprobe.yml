@@ -1,0 +1,48 @@
+name: K60 Vulkan driver identity probe
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/k60-vkprobe.c"
+      - ".github/workflows/k60-vkprobe.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  build-probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout probe source
+        uses: actions/checkout@v4
+
+      - name: Build Android ARM64 probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VERSION="r28c"
+          NDK_DIR="$RUNNER_TEMP/android-ndk-$NDK_VERSION"
+          NDK_ZIP="$RUNNER_TEMP/android-ndk-$NDK_VERSION-linux.zip"
+          curl -fL --retry 3 \
+            "https://dl.google.com/android/repository/android-ndk-$NDK_VERSION-linux.zip" \
+            -o "$NDK_ZIP"
+          unzip -q "$NDK_ZIP" -d "$RUNNER_TEMP"
+          CC="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"
+          test -x "$CC"
+          mkdir -p out
+          "$CC" -std=c11 -O2 -fPIE -pie -Wall -Wextra \
+            tools/k60-vkprobe.c -o out/k60-vkprobe -lvulkan
+          file out/k60-vkprobe
+          "$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
+            -h out/k60-vkprobe | grep -E "Class:|Machine:|Type:"
+          zip -j out/K60-Vulkan-Driver-Probe-Android15.zip out/k60-vkprobe
+          sha256sum out/k60-vkprobe out/K60-Vulkan-Driver-Probe-Android15.zip
+
+      - name: Upload probe artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: K60-Vulkan-Driver-Probe-Android15
+          path: out/K60-Vulkan-Driver-Probe-Android15.zip
+          if-no-files-found: error
+          retention-days: 14
