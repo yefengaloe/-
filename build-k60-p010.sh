@@ -231,9 +231,9 @@ import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
 dep_block = re.compile(
-    r"(?m)^[ \\t]*if get_option\\('platform-sdk-version'\\) >= 30\\n"
-    r"[ \\t]*dep_android_mapper4 = dependency\\('android\\.hardware\\.graphics\\.mapper', version : '>= 4\\.0', required : false\\)\\n"
-    r"[ \\t]*endif\\n"
+    r"(?m)^[ \t]*if get_option\('platform-sdk-version'\) >= 30\n"
+    r"[ \t]*dep_android_mapper4 = dependency\('android\.hardware\.graphics\.mapper', version : '>= 4\.0', required : false\)\n"
+    r"[ \t]*endif\n"
 )
 matches = list(dep_block.finditer(s))
 if len(matches) != 1:
@@ -299,9 +299,9 @@ endian = 'little'
 NATIVE
 
 # 5. Build Turnip with the Android 15 Mapper4 metadata provider.
-# IMPORTANT: android-stub=true disables dep_android_mapper4 and dep_android_ui
-# in Mesa's top-level meson.build. This build only contains the legacy/QCOM/
-# fallback Gralloc providers; it is NOT Mapper4/Mapper5 metadata-capable.
+# android-stub=true remains enabled for non-Mapper Android dependencies, but
+# dep_android_mapper4 is explicitly discovered from the VNDK v34 pkg-config file.
+# Mapper5/GraphicBufferMapper remains disabled; this build targets HIDL Mapper4.
 rm -rf "$MESA/build" "$WORK/install"
 meson setup "$MESA/build" "$MESA" \
     --cross-file "$WORK/android-aarch64.txt" \
