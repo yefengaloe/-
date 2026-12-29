@@ -16,6 +16,15 @@ WORK="$(cd "$WORK" && pwd)"
 OUT="$(cd "$OUT" && pwd)"
 
 die() { echo "ERROR: $*" >&2; exit 1; }
+
+# Audit the exact original .so retained on the main branch. The deliverable is
+# rebuilt from the pinned Mesa source, with this binary acting as the verified reference.
+BASELINE_SO="$ROOT/vulkan.adreno.so"
+EXPECTED_BASELINE_SHA256="cb0b54491729a5d88d54872efe9669f061c10118380a9869659dd0ea650f2a16"
+[[ -s "$BASELINE_SO" ]] || die "Original user-uploaded vulkan.adreno.so is missing"
+BASELINE_SHA256="$(sha256sum "$BASELINE_SO" | awk '{print $1}')"
+[[ "$BASELINE_SHA256" == "$EXPECTED_BASELINE_SHA256" ]] || die "Original baseline SHA-256 mismatch: $BASELINE_SHA256"
+echo "ORIGINAL_BASELINE_SHA256=$BASELINE_SHA256"
 log() { echo "::group::$*"; }
 
 command -v git >/dev/null || die "git missing"
@@ -127,27 +136,23 @@ for rel, tokens in checks.items():
 print("MR !45721 validation OK: all 8 expected changed files and P010 hardware/Vulkan handling markers are present.")
 PY
 
-# 3.4. Keep Mesa 27's Mapper4 source compatible with Android 15 AIDL v4.
-# ChromaSiting values 4/5 were added to the later AIDL v5 API; Android 15
-# VNDK v34 exposes AIDL v4 headers, so spell those stable numeric values
-# explicitly rather than referring to enumerators absent from the v34 header.
+# Item 3 intentionally excluded: do not enable the API-35 ChromaSiting cases.
+# Android 15 VNDK v34 provides the AIDL v4 common headers. Keep the original
+# Mapper4 path, but let COSITED_VERTICAL/BOTH fall through to Mesa's existing
+# default handling instead of forcing the later ChromaSiting values.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
-import pathlib, sys
+import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
-replacements = {
-    "case ChromaSiting::COSITED_VERTICAL:": "case static_cast<ChromaSiting>(4):",
-    "case ChromaSiting::COSITED_BOTH:": "case static_cast<ChromaSiting>(5):",
-}
-for old, new in replacements.items():
-    if s.count(old) != 1:
-        raise SystemExit(f"Expected one Android 16-only enum reference: {old}; found {s.count(old)}")
-    s = s.replace(old, new, 1)
+pattern = re.compile(r"#if ANDROID_API_LEVEL >= 35(?=\\s*case ChromaSiting::COSITED_VERTICAL:)")
+if len(pattern.findall(s)) != 1:
+    raise SystemExit("Expected exactly one API-35 ChromaSiting guard")
+s = pattern.sub("#if ANDROID_API_LEVEL >= 36", s, count=1)
+if re.search(r"#if ANDROID_API_LEVEL >= 36\\s*case ChromaSiting::COSITED_VERTICAL:", s) is None:
+    raise SystemExit("Item 3 exclusion guard validation failed")
 p.write_text(s, encoding="utf-8")
-print("MAPPER4_CHROMA_SITING_AIDL_V4_COMPAT=PASS")
+print("ITEM3_CHROMA_SITING_RUNTIME_SUPPORT=EXCLUDED")
 PY
-grep -q 'static_cast<ChromaSiting>(4)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
-grep -q 'static_cast<ChromaSiting>(5)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
 
 # 3.3. Handle Qualcomm's P010_UBWC metadata representation.
 # HIDL Mapper4 reports HAL 0x124 as DRM_FORMAT_NV12 + QCOM_COMPRESSED|DX.
@@ -168,7 +173,7 @@ def include_define(path, define_name, define_line):
     s = s.replace(anchor, anchor + define_line + "\n", 1)
     return s
 
-# Vulkan common AHB format resolver: HAL 0x124 is explicitly P010_UBWC.
+# Vulkan common AHB format resolver: only the exact K60 HAL/modifier tuple is P010_UBWC.
 s = include_define(
     vk_android, "DRM_FORMAT_MOD_QCOM_DX",
     '#ifndef DRM_FORMAT_MOD_QCOM_DX\n'
@@ -182,16 +187,18 @@ old = """case DRM_FORMAT_NV12:
       external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
       break;"""
 new = """case DRM_FORMAT_NV12:
-      /* HAL 0x124 is P010_UBWC (16-bit samples, DX layout). Qualcomm
-       * encodes it as NV12 + QCOM_COMPRESSED|QCOM_DX in Mapper4 metadata.
-       * QCOM_TIGHT is TP10's distinct 3x10-bit packing, not P010.
+      /* Only the device-observed HAL 0x124 + QCOM_COMPRESSED|QCOM_DX
+       * tuple represents this K60 P010_UBWC allocation. Do not infer P010
+       * from a DX modifier on an unrelated NV12 buffer.
        */
-      if ((info.modifier & DRM_FORMAT_MOD_QCOM_TIGHT) != DRM_FORMAT_MOD_QCOM_TIGHT &&
-          (desc.format == 0x124 ||
-           (info.modifier & DRM_FORMAT_MOD_QCOM_DX) == DRM_FORMAT_MOD_QCOM_DX)) {
+      if (desc.format == 0x124) {
+         if (info.modifier != (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) {
+            mesa_loge("QCOM HAL 0x124 has an unexpected DRM modifier: 0x%llx",
+                      (unsigned long long)info.modifier);
+            return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+         }
          external_format = VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
-         if (desc.format == 0x124)
-            mesa_logi("QCOM P010_UBWC HAL 0x124 mapped to Vulkan P010");
+         mesa_logi("QCOM P010_UBWC HAL 0x124 mapped to Vulkan P010");
       } else if ((info.modifier & DRM_FORMAT_MOD_QCOM_TIGHT) == DRM_FORMAT_MOD_QCOM_TIGHT) {
          mesa_loge("QCOM TP10/TIGHT external format is not supported by this Turnip build");
          return VK_ERROR_INVALID_EXTERNAL_HANDLE;
@@ -205,7 +212,7 @@ s=s.replace(old,new,1)
 s = "\n".join(line.rstrip() for line in s.splitlines()) + "\n"
 vk_android.write_text(s,encoding="utf-8")
 
-# Turnip: preserve only the known compressed variants (plain UBWC and P010 DX).
+# Turnip: preserve upstream plain UBWC and scope the DX variant to K60 P010 AHB.
 s = include_define(
     tu_image, "DRM_FORMAT_MOD_QCOM_DX",
     '#ifndef DRM_FORMAT_MOD_QCOM_DX\n'
@@ -226,10 +233,25 @@ m = list(pattern.finditer(s))
 if len(m)!=1:
     raise SystemExit(f"tu_image modifier-list selector: expected one match, got {len(m)}")
 has_compression_disabled = "compression_disabled" in s
-guard = " && !compression_disabled" if has_compression_disabled else ""
+if not has_compression_disabled:
+    raise SystemExit("Expected upstream compression_disabled guard in tu_image.cc")
+scope_anchor = """      bool compression_disabled =
+         image->vk.compr_flags & VK_IMAGE_COMPRESSION_DISABLED_EXT;
+"""
+scope_replacement = scope_anchor + """      /* DX is a vendor-specific P010 AHB layout on this device, not a
+       * generic UBWC modifier for arbitrary Vulkan images.
+       */
+      const bool qcom_p010_ahb_dx =
+         image->vk.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 &&
+         vk_image_is_android_hardware_buffer(&image->vk);
+"""
+if s.count(scope_anchor) != 1:
+    raise SystemExit("tu_image scoped DX predicate insertion anchor mismatch")
+s = s.replace(scope_anchor, scope_replacement, 1)
 replacement = """const uint64_t candidate_modifier = mod_info->pDrmFormatModifiers[i];
             if ((candidate_modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||
-                 candidate_modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))""" + guard + """)
+                 (candidate_modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
+                  qcom_p010_ahb_dx)) && !compression_disabled)
                modifier = candidate_modifier;"""
 s = pattern.sub(replacement,s,count=1)
 
@@ -244,7 +266,8 @@ if len(m)!=1:
 explicit_guard = """
          if (modifier != DRM_FORMAT_MOD_LINEAR &&
              modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED &&
-             modifier != (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))
+             !(modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
+               qcom_p010_ahb_dx))
             return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);"""
 s = explicit_pattern.sub(explicit_guard,s,count=1)
 
@@ -257,7 +280,7 @@ s = re.sub(
     count=1,
 )
 
-# Force UBWC for either supported compressed layout, including P010 DX.
+# Force UBWC for DX only on the matching P010 AndroidHardwareBuffer image.
 force_ubwc_pat = re.compile(
     r'if\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*'
     r'\{\s*assert\s*\(\s*!force_linear_tile\s*\)\s*;\s*'
@@ -268,7 +291,9 @@ if len(m) != 1:
     raise SystemExit(f"tu_image force_ubwc block: expected one match, got {len(m)}")
 s = force_ubwc_pat.sub(
     'if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||\\n'
-    '          modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) {\\n'
+    '          (modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&\\n'
+    '           image->vk.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 &&\\n'
+    '           vk_image_is_android_hardware_buffer(&image->vk))) {\\n'
     '         assert(!force_linear_tile);\\n'
     '         ubwc_enabled = true;\\n'
     '         force_ubwc = true;\\n'
@@ -279,15 +304,18 @@ s = force_ubwc_pat.sub(
 s = "\n".join(line.rstrip() for line in s.splitlines()) + "\n"
 tu_image.write_text(s,encoding="utf-8")
 print("QCOM_P010_DX_AHB_MAPPING=PASS")
-print("TURNIP_UBWC_DX_MODIFIER=PASS")
+print("TURNIP_UBWC_DX_MODIFIER_P010_AHB_ONLY=PASS")
 print("TP10_TIGHT_REJECTED=PASS")
 PY
 
 grep -q 'QCOM P010_UBWC HAL 0x124 mapped to Vulkan P010' "$MESA/src/vulkan/runtime/vk_android.c" || die "QCOM P010 AHB mapping missing"
-grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
+grep -q 'qcom_p010_ahb_dx' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip P010 AHB DX modifier scope missing"
+grep -q 'vk_image_is_android_hardware_buffer(&image->vk)' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip AHB-only DX modifier scope missing"
 grep -q 'TP10/TIGHT external format is not supported' "$MESA/src/vulkan/runtime/vk_android.c" || die "TP10/TIGHT safety check missing"
 
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
+grep -q '#if ANDROID_API_LEVEL >= 36' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Item 3 exclusion guard missing"
+echo "ITEM3_EXCLUSION_VALIDATION=PASS"
 
 # 3.34. Qualcomm HAL 0x124 has four logical DRM planes inside FD0.
 # native_handle FD1 is the private Gralloc MetaData_t sidecar, not plane data.
@@ -758,13 +786,16 @@ Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled
+Enabled patches: (1) QCOM HAL 0x11f/0x124 P010 mapping; (2) Mesa MR !45721; (4) HAL 0x124 four-plane FD0 remap; (5) exact four-plane layout validation and modifier scratch capacity; (6) FDL Y/UV metadata-offset remap.
+Excluded patch (3): COSITED_VERTICAL/COSITED_BOTH ChromaSiting handling is disabled for this API-35 build and falls through to Mesa default behavior.
 QCOM HAL 0x124: four logical modifier planes map to the primary image DMA-BUF; FD1 remains private Gralloc metadata; FDL metadata/data offsets are reconstructed from QTI plane pairs.
+Original uploaded baseline SHA-256: $BASELINE_SHA256
 Logical P010 plane count remains 2; AHB modifier-layout scratch capacity is 4.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
   cd "$OUT"
-  zip -9 -q "K60_Turnip_P010_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
+  zip -9 -q "K60_Turnip_FiveItems_NoItem3_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
 )
 echo "BUILD_RESULT=PASS"
 echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
