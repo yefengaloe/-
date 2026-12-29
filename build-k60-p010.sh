@@ -601,16 +601,17 @@ vk_android.write_text(s, encoding="utf-8")
 # Y's UBWC metadata + pixel allocation using Mesa's shared FDL helper.
 s = tu_image.read_text(encoding="utf-8")
 layout_pattern = re.compile(
-    r'(?m)^(?P<indent>[ \t]*)image->total_size\s*=\s*MAX2\(image->total_size,\s*layout->size\);[ \t]*\r?\n'
-    r'(?P=indent)\}[ \t]*\r?\n[ \t]*\r?\n'
-    r'(?P=indent)image->max_tile_w_constraint_fdm\s*=\s*~0;'
+    r'(?m)^(?P<loop_indent>[ \t]*)image->total_size\s*=\s*MAX2\(image->total_size,\s*layout->size\);[ \t]*\r?\n'
+    r'(?P<function_indent>[ \t]*)\}[ \t]*\r?\n[ \t]*\r?\n'
+    r'(?P=function_indent)image->max_tile_w_constraint_fdm\s*=\s*~0;'
 )
 matches = list(layout_pattern.finditer(s))
 if len(matches) != 1:
     raise SystemExit(f"tu_image layout-stitch anchor match count: {len(matches)}")
-indent = matches[0].group("indent")
+loop_indent = matches[0].group("loop_indent")
+indent = matches[0].group("function_indent")
 layout_replacement = (
-    f"{indent}image->total_size = MAX2(image->total_size, layout->size);\n"
+    f"{loop_indent}image->total_size = MAX2(image->total_size, layout->size);\n"
     f"{indent}}}\n\n"
     f"{indent}if (plane_layouts &&\n"
     f"{indent}    modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&\n"
