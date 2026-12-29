@@ -339,6 +339,11 @@ special = """   /* QCOM HAL 0x124 exposes [Y data, UV data, Y meta, UV meta].
       info.drm_fourcc == DRM_FORMAT_NV12 &&
       info.modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
       info.num_planes == 4 &&
+      in_hnd->handle && in_hnd->handle->numFds >= 1 &&
+      info.fds[0] == in_hnd->handle->data[0] &&
+      info.fds[1] == in_hnd->handle->data[0] &&
+      info.fds[2] == in_hnd->handle->data[0] &&
+      info.fds[3] == in_hnd->handle->data[0] &&
       info.offsets[0] > 0 && info.offsets[1] > 0 &&
       info.offsets[2] == 0 && info.offsets[3] > 0;
 
@@ -906,6 +911,8 @@ Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + SONAME passed; IMapper4 build graph enabled
+QCOM HAL 0x124: four logical modifier planes map to the primary image DMA-BUF; FD1 remains private Gralloc metadata; FDL metadata/data offsets are reconstructed from QTI plane pairs.
+Logical P010 plane count remains 2; AHB modifier-layout scratch capacity is 4.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
