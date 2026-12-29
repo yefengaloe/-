@@ -340,6 +340,7 @@ meson setup "$MESA/build" "$MESA" \
     -Dgallium-drivers= \
     -Dvideo-codecs= \
     -Dzstd=disabled \
+    -Dspirv-tools=disabled \
     -Dvulkan-drivers=freedreno \
     -Dvulkan-beta=true \
     -Dfreedreno-kmds=kgsl \
