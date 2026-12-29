@@ -168,7 +168,7 @@ def include_define(path, define_name, define_line):
     s = s.replace(anchor, anchor + define_line + "\n", 1)
     return s
 
-# Vulkan common AHB format resolver: HAL 0x124 is explicitly P010_UBWC.
+# Vulkan common AHB format resolver: only the exact K60 HAL/modifier tuple is P010_UBWC.
 s = include_define(
     vk_android, "DRM_FORMAT_MOD_QCOM_DX",
     '#ifndef DRM_FORMAT_MOD_QCOM_DX\n'
@@ -182,16 +182,18 @@ old = """case DRM_FORMAT_NV12:
       external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
       break;"""
 new = """case DRM_FORMAT_NV12:
-      /* HAL 0x124 is P010_UBWC (16-bit samples, DX layout). Qualcomm
-       * encodes it as NV12 + QCOM_COMPRESSED|QCOM_DX in Mapper4 metadata.
-       * QCOM_TIGHT is TP10's distinct 3x10-bit packing, not P010.
+      /* Only the device-observed HAL 0x124 + QCOM_COMPRESSED|QCOM_DX
+       * tuple represents this K60 P010_UBWC allocation. Do not infer P010
+       * from a DX modifier on an unrelated NV12 buffer.
        */
-      if ((info.modifier & DRM_FORMAT_MOD_QCOM_TIGHT) != DRM_FORMAT_MOD_QCOM_TIGHT &&
-          (desc.format == 0x124 ||
-           (info.modifier & DRM_FORMAT_MOD_QCOM_DX) == DRM_FORMAT_MOD_QCOM_DX)) {
+      if (desc.format == 0x124) {
+         if (info.modifier != (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) {
+            mesa_loge("QCOM HAL 0x124 has an unexpected DRM modifier: 0x%llx",
+                      (unsigned long long)info.modifier);
+            return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+         }
          external_format = VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
-         if (desc.format == 0x124)
-            mesa_logi("QCOM P010_UBWC HAL 0x124 mapped to Vulkan P010");
+         mesa_logi("QCOM P010_UBWC HAL 0x124 mapped to Vulkan P010");
       } else if ((info.modifier & DRM_FORMAT_MOD_QCOM_TIGHT) == DRM_FORMAT_MOD_QCOM_TIGHT) {
          mesa_loge("QCOM TP10/TIGHT external format is not supported by this Turnip build");
          return VK_ERROR_INVALID_EXTERNAL_HANDLE;
@@ -205,7 +207,7 @@ s=s.replace(old,new,1)
 s = "\n".join(line.rstrip() for line in s.splitlines()) + "\n"
 vk_android.write_text(s,encoding="utf-8")
 
-# Turnip: preserve only the known compressed variants (plain UBWC and P010 DX).
+# Turnip: preserve upstream plain UBWC and scope the DX variant to K60 P010 AHB.
 s = include_define(
     tu_image, "DRM_FORMAT_MOD_QCOM_DX",
     '#ifndef DRM_FORMAT_MOD_QCOM_DX\n'
@@ -226,10 +228,25 @@ m = list(pattern.finditer(s))
 if len(m)!=1:
     raise SystemExit(f"tu_image modifier-list selector: expected one match, got {len(m)}")
 has_compression_disabled = "compression_disabled" in s
-guard = " && !compression_disabled" if has_compression_disabled else ""
+if not has_compression_disabled:
+    raise SystemExit("Expected upstream compression_disabled guard in tu_image.cc")
+scope_anchor = """      bool compression_disabled =
+         image->vk.compr_flags & VK_IMAGE_COMPRESSION_DISABLED_EXT;
+"""
+scope_replacement = scope_anchor + """      /* DX is a vendor-specific P010 AHB layout on this device, not a
+       * generic UBWC modifier for arbitrary Vulkan images.
+       */
+      const bool qcom_p010_ahb_dx =
+         image->vk.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 &&
+         vk_image_is_android_hardware_buffer(&image->vk);
+"""
+if s.count(scope_anchor) != 1:
+    raise SystemExit("tu_image scoped DX predicate insertion anchor mismatch")
+s = s.replace(scope_anchor, scope_replacement, 1)
 replacement = """const uint64_t candidate_modifier = mod_info->pDrmFormatModifiers[i];
             if ((candidate_modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||
-                 candidate_modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))""" + guard + """)
+                 (candidate_modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
+                  qcom_p010_ahb_dx)) && !compression_disabled)
                modifier = candidate_modifier;"""
 s = pattern.sub(replacement,s,count=1)
 
@@ -244,7 +261,8 @@ if len(m)!=1:
 explicit_guard = """
          if (modifier != DRM_FORMAT_MOD_LINEAR &&
              modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED &&
-             modifier != (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))
+             !(modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
+               qcom_p010_ahb_dx))
             return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);"""
 s = explicit_pattern.sub(explicit_guard,s,count=1)
 
@@ -257,7 +275,7 @@ s = re.sub(
     count=1,
 )
 
-# Force UBWC for either supported compressed layout, including P010 DX.
+# Force UBWC for DX only on the matching P010 AndroidHardwareBuffer image.
 force_ubwc_pat = re.compile(
     r'if\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*'
     r'\{\s*assert\s*\(\s*!force_linear_tile\s*\)\s*;\s*'
@@ -268,7 +286,9 @@ if len(m) != 1:
     raise SystemExit(f"tu_image force_ubwc block: expected one match, got {len(m)}")
 s = force_ubwc_pat.sub(
     'if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||\\n'
-    '          modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) {\\n'
+    '          (modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&\\n'
+    '           image->vk.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 &&\\n'
+    '           vk_image_is_android_hardware_buffer(&image->vk))) {\\n'
     '         assert(!force_linear_tile);\\n'
     '         ubwc_enabled = true;\\n'
     '         force_ubwc = true;\\n'
@@ -279,12 +299,13 @@ s = force_ubwc_pat.sub(
 s = "\n".join(line.rstrip() for line in s.splitlines()) + "\n"
 tu_image.write_text(s,encoding="utf-8")
 print("QCOM_P010_DX_AHB_MAPPING=PASS")
-print("TURNIP_UBWC_DX_MODIFIER=PASS")
+print("TURNIP_UBWC_DX_MODIFIER_P010_AHB_ONLY=PASS")
 print("TP10_TIGHT_REJECTED=PASS")
 PY
 
 grep -q 'QCOM P010_UBWC HAL 0x124 mapped to Vulkan P010' "$MESA/src/vulkan/runtime/vk_android.c" || die "QCOM P010 AHB mapping missing"
-grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
+grep -q 'qcom_p010_ahb_dx' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip P010 AHB DX modifier scope missing"
+grep -q 'vk_image_is_android_hardware_buffer(&image->vk)' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip AHB-only DX modifier scope missing"
 grep -q 'TP10/TIGHT external format is not supported' "$MESA/src/vulkan/runtime/vk_android.c" || die "TP10/TIGHT safety check missing"
 
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
