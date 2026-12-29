@@ -148,6 +148,96 @@ PY
 grep -q 'static_cast<ChromaSiting>(4)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
 grep -q 'static_cast<ChromaSiting>(5)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
 
+# 3.3. Handle Qualcomm's P010_UBWC metadata representation.
+# QTI Mapper4 may expose HAL 0x124 as DRM_FORMAT_NV12 plus the QCOM DX
+# modifier bit. NV12 alone maps to 8-bit Vulkan, so resolve this specific
+# AHB format to Vulkan P010; preserve the full UBWC|DX modifier for Turnip.
+python3 - "$MESA/src/vulkan/runtime/vk_android.c" "$MESA/src/freedreno/vulkan/tu_image.cc" <<'PY'
+import pathlib, sys
+
+vk_android = pathlib.Path(sys.argv[1])
+tu_image = pathlib.Path(sys.argv[2])
+
+def replace_once(data, old, new, label):
+    count = data.count(old)
+    if count != 1:
+        raise SystemExit(f"{label}: expected one anchor, found {count}: {old!r}")
+    return data.replace(old, new, 1)
+
+# Common Android AHB path: QCOM P010_UBWC is HAL format 0x124.
+s = vk_android.read_text(encoding="utf-8")
+s = replace_once(
+    s,
+    '#include "drm-uapi/drm_fourcc.h"\n',
+    '#include "drm-uapi/drm_fourcc.h"\n'
+    '#ifndef DRM_FORMAT_MOD_QCOM_DX\n'
+    '#define DRM_FORMAT_MOD_QCOM_DX fourcc_mod_code(QCOM, 0x2)\n'
+    '#endif\n',
+    "vk_android QCOM DX definition",
+)
+old = """case DRM_FORMAT_NV12:
+      external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+      break;"""
+new = """case DRM_FORMAT_NV12:
+      /* Qualcomm HAL 0x124 is P010_UBWC. QTI Gralloc4 commonly reports
+       * it as NV12 + QCOM_DX (+ QCOM_COMPRESSED), not DRM_FORMAT_P010.
+       */
+      if (desc.format == 0x124 ||
+          (info.modifier & DRM_FORMAT_MOD_QCOM_DX) == DRM_FORMAT_MOD_QCOM_DX) {
+         external_format = VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
+         if (desc.format == 0x124)
+            mesa_logi("QCOM P010_UBWC AHB resolved from HAL 0x124 / NV12 metadata");
+      } else {
+         external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+      }
+      break;"""
+s = replace_once(s, old, new, "vk_android NV12/P010 mapping")
+vk_android.write_text(s, encoding="utf-8")
+
+# Turnip explicit DRM modifier import: accept and preserve COMPRESSED | DX.
+s = tu_image.read_text(encoding="utf-8")
+s = replace_once(
+    s,
+    '#include "drm-uapi/drm_fourcc.h"\n',
+    '#include "drm-uapi/drm_fourcc.h"\n'
+    '#ifndef DRM_FORMAT_MOD_QCOM_DX\n'
+    '#define DRM_FORMAT_MOD_QCOM_DX fourcc_mod_code(QCOM, 0x2)\n'
+    '#endif\n',
+    "tu_image QCOM DX definition",
+)
+s = replace_once(
+    s,
+    """if (mod_info->pDrmFormatModifiers[i] == DRM_FORMAT_MOD_QCOM_COMPRESSED)
+            modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;""",
+    """if ((mod_info->pDrmFormatModifiers[i] & DRM_FORMAT_MOD_QCOM_COMPRESSED) ==
+                DRM_FORMAT_MOD_QCOM_COMPRESSED)
+               modifier = mod_info->pDrmFormatModifiers[i];""",
+    "tu_image modifier-list QCOM compressed selection",
+)
+s = replace_once(
+    s,
+    """assert(modifier == DRM_FORMAT_MOD_LINEAR ||
+             modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED);""",
+    """assert(modifier == DRM_FORMAT_MOD_LINEAR ||
+             modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||
+             modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX));""",
+    "tu_image explicit QCOM modifier validation",
+)
+s = replace_once(
+    s,
+    "if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED)\n      assert(ubwc_enabled);",
+    "if ((modifier & DRM_FORMAT_MOD_QCOM_COMPRESSED) == DRM_FORMAT_MOD_QCOM_COMPRESSED)\n      assert(ubwc_enabled);",
+    "tu_image UBWC assertion",
+)
+tu_image.write_text(s, encoding="utf-8")
+
+print("QCOM_P010_DX_AHB_MAPPING=PASS")
+print("TURNIP_UBWC_DX_MODIFIER=PASS")
+PY
+
+grep -q 'QCOM P010_UBWC AHB resolved' "$MESA/src/vulkan/runtime/vk_android.c" || die "QCOM P010 AHB mapping missing"
+grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
+
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
 git -C "$MESA" diff --check
 echo "PATCH_VALIDATION=PASS"
