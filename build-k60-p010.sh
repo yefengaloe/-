@@ -472,14 +472,15 @@ print("QCOM_P010_MAPPER4_SPLIT=PASS")
 PY
 
 # 3.57. Normalize Qualcomm HAL 0x124's four inline UBWC sections to two
-# logical Vulkan planes backed by the image DMA-BUF (native handle FD 0).
+# logical Vulkan planes backed by the image DMA-BUF (native-handle FD 0).
 # FD 1 is Gralloc's sideband MetaData_t allocation; it is NOT an image plane.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" \
           "$MESA/src/vulkan/runtime/vk_android.c" \
           "$MESA/src/freedreno/vulkan/tu_image.cc" \
           "$MESA/src/freedreno/fdl/freedreno_layout.h" \
           "$MESA/src/freedreno/fdl/fd6_layout.c" <<'PY'
-import pathlib, sys
+import pathlib
+import sys
 
 mapper4, vk_android, tu_image, fdl_header, fdl_source = map(pathlib.Path, sys.argv[1:])
 
@@ -553,17 +554,16 @@ mapper_special = """   std::vector<PlaneLayout> &layouts = *layouts_opt;
 
    int fd_index = 0;
 """
-if (s.split(mapper_anchor).length !== 2)
-    throw new Error("Mapper4 plane-layout insertion anchor not unique");
-s = s.replace(mapper_anchor, mapper_special, 1);
-mapper4.write_text(s, encoding="utf-8");
+if s.count(mapper_anchor) != 1:
+    raise SystemExit(f"Mapper4 plane-layout anchor mismatch: {s.count(mapper_anchor)}")
+s = s.replace(mapper_anchor, mapper_special, 1)
+mapper4.write_text(s, encoding="utf-8")
 
 # The common Android Vulkan helper rejects zero offsets as disjoint planes.
 # Allow zero offsets only for this exact QCOM P010/UBWC two-plane, same-FD
 # normalized layout. Other formats and truly disjoint planes remain rejected.
-s = vk_android.read_text(encoding="utf-8");
-const unused = 0;
-const oldDisjoint = """   bool is_disjoint = false;
+s = vk_android.read_text(encoding="utf-8")
+old_disjoint = """   bool is_disjoint = false;
    for (size_t i = 1; i < info.num_planes; i++) {
       if (info.offsets[i] == 0) {
          is_disjoint = true;
@@ -571,7 +571,7 @@ const oldDisjoint = """   bool is_disjoint = false;
       }
    }
 """
-const newDisjoint = """   const bool is_qcom_p010_single_bo =
+new_disjoint = """   const bool is_qcom_p010_single_bo =
       info.drm_fourcc == DRM_FORMAT_NV12 &&
       info.modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
       info.num_planes == 2 &&
@@ -586,21 +586,21 @@ const newDisjoint = """   const bool is_qcom_p010_single_bo =
       }
    }
 """
-if (s.split(oldDisjoint).length !== 2)
-    throw new Error("vk_android disjoint-check anchor not unique");
-s = s.replace(oldDisjoint,newDisjoint,1);
-vk_android.write_text(s,encoding="utf-8");
+if s.count(old_disjoint) != 1:
+    raise SystemExit(f"vk_android disjoint-check anchor mismatch: {s.count(old_disjoint)}")
+s = s.replace(old_disjoint, new_disjoint, 1)
+vk_android.write_text(s, encoding="utf-8")
 
 # Both logical Vulkan planes arrive with offset 0. Build Y and UV FDL
 # layouts independently from their true pixel pitches, then stitch UV after
 # Y's UBWC metadata + pixel allocation using Mesa's shared FDL helper.
-s = tu_image.read_text(encoding="utf-8");
-const layoutAnchor = """      image->total_size = MAX2(image->total_size, layout->size);
+s = tu_image.read_text(encoding="utf-8")
+layout_anchor = """      image->total_size = MAX2(image->total_size, layout->size);
    }
 
    image->max_tile_w_constraint_fdm = ~0;
 """
-const layoutReplacement = """      image->total_size = MAX2(image->total_size, layout->size);
+layout_replacement = """      image->total_size = MAX2(image->total_size, layout->size);
    }
 
    if (plane_layouts &&
@@ -627,19 +627,19 @@ const layoutReplacement = """      image->total_size = MAX2(image->total_size, l
 
    image->max_tile_w_constraint_fdm = ~0;
 """
-if (s.split(layoutAnchor).length !== 2)
-    throw new Error("tu_image layout-stitch insertion anchor not unique");
-s = s.replace(layoutAnchor,layoutReplacement,1);
-tu_image.write_text(s,encoding="utf-8");
+if s.count(layout_anchor) != 1:
+    raise SystemExit(f"tu_image layout-stitch anchor mismatch: {s.count(layout_anchor)}")
+s = s.replace(layout_anchor, layout_replacement, 1)
+tu_image.write_text(s, encoding="utf-8")
 
-print("QCOM_P010_MAPPER4_INLINE_UBWC_NORMALIZATION=PASS");
-print("QCOM_P010_SINGLE_FD_DISJOINT_EXCEPTION=PASS");
-print("QCOM_P010_FDL_MULTIPLANAR_STITCH=PASS");
+print("QCOM_P010_MAPPER4_INLINE_UBWC_NORMALIZATION=PASS")
+print("QCOM_P010_SINGLE_FD_DISJOINT_EXCEPTION=PASS")
+print("QCOM_P010_FDL_MULTIPLANAR_STITCH=PASS")
 PY
 
 grep -q 'QCOM_P010_MAPPER4_INLINE_UBWC_NORMALIZATION' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "QCOM P010 Mapper4 normalization missing"
 grep -q 'is_qcom_p010_single_bo' "$MESA/src/vulkan/runtime/vk_android.c" || die "QCOM P010 single-BO layout exception missing"
-grep -q 'fdl6_layout_multiplanar_image(&image->layout\\[0\\]' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "QCOM P010 FDL stitching missing"
+grep -Fq 'fdl6_layout_multiplanar_image(&image->layout[0]' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "QCOM P010 FDL stitching missing"
 grep -q 'fdl6_layout_multiplanar_image' "$MESA/src/freedreno/fdl/freedreno_layout.h" || die "FDL multiplanar helper declaration missing"
 grep -q 'fdl6_layout_multiplanar_image' "$MESA/src/freedreno/fdl/fd6_layout.c" || die "FDL multiplanar helper implementation missing"
 echo "QCOM_P010_INLINE_UBWC_LAYOUT_PATCH=PASS"
