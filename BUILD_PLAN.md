@@ -49,6 +49,23 @@ Final `vulkan.adreno.so` SHA-256:
 
 The artifact is a standalone Android Vulkan HAL payload, not a full KernelSU module. It has not yet been installed and validated on the K60. CI success proves source application, cross-compilation and ELF checks; it does not prove runtime AHB memory import, image binding, view/sampler creation, real buffer sampling or resolution of the original Bilibili Dolby Vision RenderEngine crash.
 
+## Stable-driver reproduction after reverting the first candidate
+
+A K60 AHB probe v4 was run after reverting to the previously working system driver. It confirms the currently mapped HAL is the Mesa Turnip driver from the pinned base commit, not Qualcomm's stock driver:
+
+- Mapped module: `/vendor/lib64/hw/vulkan.adreno.so`
+- `DEVICE_NAME=Turnip Adreno (TM) 725`
+- `DEVICE_API=1.4.370`
+- `DEVICE_DRIVER_ID=18`
+- `DEVICE_DRIVER_NAME=turnip Mesa driver`
+- `DEVICE_DRIVER_INFO=Mesa 27.0.0-devel (git-8e3d04e2f4)`
+- `AHB_VK_RAW_PROPERTIES_RESULT=0`; allocation size 57344; memory type bits 0x7.
+- For HAL `0x124`, `AHB_VK_FORMAT_PROPERTIES_RESULT=-1000072003` (`VK_ERROR_INVALID_EXTERNAL_HANDLE`).
+
+This reproduces the failure on the known-good/base Turnip driver. Mesa's AHB format-properties path first validates GPU usage and layer count, then for an unknown HAL format calls `u_gralloc_get_buffer_basic_info()`; if successful it maps DRM fourcc, then calls `u_gralloc_get_buffer_color_info()`. Either metadata query can return this error. The next diagnostic is logcat capture around this exact v4 call to distinguish the basic-info failure from the color-info failure. The existing P010 AHB patch specifically routes HAL `0x11f/0x124` metadata queries through Mapper4, leaving normal QCOM buffers on the QCOM provider.
+
+Important correction to driver-loading analysis: AOSP's Vulkan loader constructs the HAL filename as `vulkan.<property>.so`, opens that module in the SP-HAL namespace, then checks the `HMI` symbol and `HWVULKAN_HARDWARE_MODULE_ID`. The inspected loader source does not enforce that ELF DT_SONAME must equal the HAL filename. Therefore, the SONAME patch in the candidate is a packaging consistency improvement, not a proven explanation for the prior black-screen regression. The prior probe reporting Qualcomm Adreno 730 / Vulkan 1.1.128 means it did not execute the expected Turnip path; the precise reason remains unproven.
+
 ## Next device validation
 
 After staging this exact binary through a recoverable driver override and confirming its active SHA-256, rerun the existing `k60-ahbprobe-v3` against HAL `0x124`. Required success results are:
