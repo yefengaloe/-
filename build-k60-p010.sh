@@ -339,6 +339,7 @@ meson setup "$MESA/build" "$MESA" \
     -Dandroid-stub=true \
     -Dgallium-drivers= \
     -Dvideo-codecs= \
+    -Dzstd=disabled \
     -Dvulkan-drivers=freedreno \
     -Dvulkan-beta=true \
     -Dfreedreno-kmds=kgsl \
