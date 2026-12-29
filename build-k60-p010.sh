@@ -266,8 +266,8 @@ create_new = """   auto mapper = IMapper::getService();
    gr->qcom_fallback = qcom;
    gr->base.ops.get_buffer_basic_info = mapper4_get_buffer_basic_info;
    gr->base.ops.get_buffer_color_info = mapper4_get_buffer_color_info;
-   /* Deliberately disable FRONT_BUFFER usage, matching QCOM. */
-   gr->base.ops.get_front_rendering_usage = nullptr;
+   /* Restore upstream Mapper4 FRONT_BUFFER usage for A/B isolation. */
+   gr->base.ops.get_front_rendering_usage = mapper4_get_front_rendering_usage;
    gr->base.ops.destroy = destroy;"""
 if s.count(create_old) != 1:
     raise SystemExit(f"Mapper4 create anchor mismatch: {s.count(create_old)}")
@@ -276,7 +276,7 @@ s = s.replace(create_old, create_new, 1)
 p.write_text(s, encoding="utf-8")
 print("MAPPER4_HYBRID_QCOM_NON_0124=PASS")
 print("MAPPER4_ONLY_FOR_HAL_0124=PASS")
-print("MAPPER4_FRONT_BUFFER_USAGE_DISABLED=PASS")
+print("MAPPER4_FRONT_BUFFER_USAGE_RESTORED=PASS")
 PY
 
 # 3.3. Handle Qualcomm's P010_UBWC metadata representation.
@@ -443,7 +443,7 @@ grep -q '#if ANDROID_API_LEVEL >= 36' "$MESA/src/util/u_gralloc/u_gralloc_imappe
 grep -q 'hnd->hal_format != 0x124' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Hybrid Mapper4 format dispatch missing"
 grep -q 'u_gralloc_qcom_create()' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "QCOM fallback creation missing"
 grep -q 'qcom_fallback->ops.get_buffer_basic_info' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "QCOM per-buffer delegation missing"
-if grep -q 'base.ops.get_front_rendering_usage = mapper4_get_front_rendering_usage' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp"; then die "Mapper4 FRONT_BUFFER behavior unexpectedly enabled"; fi
+grep -q 'base.ops.get_front_rendering_usage = mapper4_get_front_rendering_usage' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Mapper4 FRONT_BUFFER callback missing"
 echo "MAPPER4_HYBRID_DISPATCH_VALIDATION=PASS"
 echo "ITEM3_EXCLUSION_VALIDATION=PASS"
 
@@ -917,7 +917,7 @@ Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled
 Enabled patches: (1) QCOM HAL 0x11f/0x124 P010 mapping; (2) Mesa MR !45721; (4) HAL 0x124 four-plane FD0 remap; (5) exact four-plane layout validation and modifier scratch capacity; (6) FDL Y/UV metadata-offset remap.
-Mapper4 policy: hybrid provider. HAL 0x124 uses Mapper4 metadata; every other HAL format delegates basic-info to Qualcomm perform(). Non-0x124 color metadata uses legacy default values; Mapper4 FRONT_BUFFER usage is disabled.
+Mapper4 policy: hybrid provider. HAL 0x124 uses Mapper4 metadata; every other HAL format delegates basic-info to Qualcomm perform(). Non-0x124 color metadata uses legacy default values. Upstream Mapper4 FRONT_BUFFER callback is restored in this A/B candidate.
 Excluded patch (3): COSITED_VERTICAL/COSITED_BOTH ChromaSiting handling is disabled for this API-35 build and falls through to Mesa default behavior.
 QCOM HAL 0x124: four logical modifier planes map to the primary image DMA-BUF; FD1 remains private Gralloc metadata; FDL metadata/data offsets are reconstructed from QTI plane pairs.
 Original uploaded baseline SHA-256: $BASELINE_SHA256
@@ -926,7 +926,7 @@ Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone
 INFO
 (
   cd "$OUT"
-  zip -9 -q "K60_Turnip_FiveItems_HybridMapper4_NoItem3_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
+  zip -9 -q "K60_Turnip_FiveItems_HybridMapper4_FrontBuffer_NoItem3_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
 )
 echo "BUILD_RESULT=PASS"
 echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
