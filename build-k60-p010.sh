@@ -465,10 +465,19 @@ PY
 LIBCPP_AVAILABILITY="$NDK_SYSROOT/usr/include/c++/v1/__availability"
 [[ -s "$LIBCPP_AVAILABILITY" ]] || die "NDK libc++ availability header missing"
 python3 - "$LIBCPP_AVAILABILITY" <<'PY'
-import pathlib, re, sys
+import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
-pattern = re.compile(r'(?m)^(\\s*#\\s*define\\s+_LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT\\s+)1(\\s*)
+old = "#  define _LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT 1"
+new = "#  define _LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT 0"
+if s.count(old) != 1:
+    raise SystemExit(f"Expected one verbose-abort availability definition, found {s.count(old)}")
+s = s.replace(old, new, 1)
+p.write_text(s, encoding="utf-8")
+if new not in p.read_text(encoding="utf-8"):
+    raise SystemExit("Verbose-abort fallback configuration validation failed")
+print("LIBCPP_VERBOSE_ABORT_FALLBACK=__builtin_abort")
+PY
 ZLIB_LIB="$(find -L "$NDK_SYSROOT/usr/lib/aarch64-linux-android" -name libz.so -print 2>/dev/null | sort -V | tail -n 1)"
 [[ -n "$ZLIB_LIB" && -s "$ZLIB_LIB" ]] || die "NDK ARM64 libz.so missing"
 ZLIB_LIB="$(readlink -f "$ZLIB_LIB")"
