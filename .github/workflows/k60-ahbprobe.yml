@@ -1,0 +1,53 @@
+name: K60 AHardwareBuffer P010 probe
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/k60-ahbprobe.c"
+      - ".github/workflows/k60-ahbprobe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-ahb-probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout probe source
+        uses: actions/checkout@v4
+
+      - name: Build Android ARM64 AHB probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VERSION="r28c"
+          NDK_DIR="$RUNNER_TEMP/android-ndk-$NDK_VERSION"
+          NDK_ZIP="$RUNNER_TEMP/android-ndk-$NDK_VERSION-linux.zip"
+          curl -fL --retry 3 \
+            "https://dl.google.com/android/repository/android-ndk-$NDK_VERSION-linux.zip" \
+            -o "$NDK_ZIP"
+          unzip -q "$NDK_ZIP" -d "$RUNNER_TEMP"
+          CC="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang"
+          READELF="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          test -x "$CC"
+          mkdir -p out
+          "$CC" -std=c11 -O2 -fPIE -pie -Wall -Wextra \
+            tools/k60-ahbprobe.c -o out/k60-ahbprobe \
+            -lvulkan -landroid
+          file out/k60-ahbprobe
+          "$READELF" -h out/k60-ahbprobe | grep -E "Class:|Machine:|Type:"
+          "$READELF" -d out/k60-ahbprobe | grep NEEDED
+          sha256sum out/k60-ahbprobe
+          zip -j out/K60-AHB-P010-Probe-Android15.zip out/k60-ahbprobe
+
+      - name: Upload Android probe
+        uses: actions/upload-artifact@v4
+        with:
+          name: K60-AHB-P010-Probe-Android15
+          path: |
+            out/k60-ahbprobe
+            out/K60-AHB-P010-Probe-Android15.zip
+          if-no-files-found: error
+          retention-days: 14
