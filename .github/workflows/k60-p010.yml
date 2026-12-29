@@ -2,7 +2,7 @@ name: K60 Turnip P010 Android build
 
 on:
   push:
-    branches: [main, test-five-items-no-chromasiting]
+    branches: [main, test-five-items-no-chromasiting, test-five-items-hybrid-mapper4]
     paths:
       - "build-k60-p010.sh"
       - ".github/workflows/k60-p010.yml"
@@ -37,11 +37,11 @@ jobs:
       - name: Upload standalone driver artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: K60-Turnip-FiveItems-NoItem3-Mesa27-Android15
+          name: K60-Turnip-FiveItems-HybridMapper4-NoItem3-Mesa27-Android15
           path: |
             out/vulkan.adreno.so
             out/libvulkan_freedreno.so
-            out/K60_Turnip_FiveItems_NoItem3_Mesa27.0_8e3d04e.zip
+            out/K60_Turnip_FiveItems_HybridMapper4_NoItem3_Mesa27.0_8e3d04e.zip
             out/build-info.txt
           if-no-files-found: error
           retention-days: 14
