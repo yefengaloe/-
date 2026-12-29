@@ -1,0 +1,148 @@
+name: K60 AHardwareBuffer Mapper4 layout diagnostic
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "tools/k60-ahb-mapper4-layout-probe.cpp"
+      - ".github/workflows/k60-ahb-mapper4.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-mapper4-probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout probe source
+        uses: actions/checkout@v4
+
+      - name: Install Android NDK and Android 15 VNDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_VERSION="r27d"
+          NDK_DIR="$RUNNER_TEMP/android-ndk-$NDK_VERSION"
+          NDK_ZIP="$RUNNER_TEMP/android-ndk-$NDK_VERSION-linux.zip"
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://dl.google.com/android/repository/android-ndk-$NDK_VERSION-linux.zip" \
+            -o "$NDK_ZIP"
+          unzip -q "$NDK_ZIP" -d "$RUNNER_TEMP"
+          VNDK_ROOT="$RUNNER_TEMP/android-vndk-v34-arm64"
+          VNDK_TAG="android-15.0.0_r27"
+          curl -fL --retry 3 --retry-delay 2 \
+            "https://android.googlesource.com/platform/prebuilts/vndk/v34/+archive/refs/tags/$VNDK_TAG/arm64.tar.gz" \
+            -o "$RUNNER_TEMP/android-vndk-v34-arm64.tar.gz"
+          mkdir -p "$VNDK_ROOT"
+          tar -xzf "$RUNNER_TEMP/android-vndk-v34-arm64.tar.gz" -C "$VNDK_ROOT"
+          echo "NDK_DIR=$NDK_DIR" >> "$GITHUB_ENV"
+          echo "VNDK_ROOT=$VNDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Build read-only Mapper4 metadata probe
+        shell: bash
+        run: |
+          set -euo pipefail
+          NDK_BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SYSROOT="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+          CXX="$NDK_BIN/aarch64-linux-android35-clang++"
+          READELF="$NDK_BIN/llvm-readelf"
+          MAPPER_LIBDIR="$RUNNER_TEMP/mapper4-libdir"
+          mkdir -p "$MAPPER_LIBDIR" out
+          VNDK_SHARED="$VNDK_ROOT/arch-arm64-armv8-a/shared"
+          test -d "$VNDK_SHARED"
+          while IFS= read -r -d '' so; do
+            ln -sf "$so" "$MAPPER_LIBDIR/$(basename "$so")"
+          done < <(find "$VNDK_SHARED" -type f -name '*.so' -print0)
+
+          for lib in android.hardware.graphics.mapper@4.0.so libgralloctypes.so libhidlbase.so libc++.so; do
+            test -s "$MAPPER_LIBDIR/$lib" || { echo "Missing VNDK lib: $lib"; exit 1; }
+          done
+
+          LIBCPP_CONFIG="$SYSROOT/usr/include/c++/v1/__config_site"
+          python3 - "$LIBCPP_CONFIG" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          old = "#define _LIBCPP_ABI_NAMESPACE __ndk1"
+          new = "#define _LIBCPP_ABI_NAMESPACE __1"
+          if s.count(old) != 1:
+              raise SystemExit("Unexpected NDK libc++ ABI namespace config")
+          p.write_text(s.replace(old, new, 1))
+          PY
+          LIBCPP_AVAILABILITY="$SYSROOT/usr/include/c++/v1/__availability"
+          python3 - "$LIBCPP_AVAILABILITY" <<'PY'
+          import pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          s = p.read_text()
+          old = "#  define _LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT 1"
+          new = "#  define _LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT 0"
+          if s.count(old) != 1:
+              raise SystemExit("Unexpected NDK libc++ verbose-abort config")
+          p.write_text(s.replace(old, new, 1))
+          PY
+
+          INCLUDE_DIRS=(
+            "include/system/libhidl/base/include"
+            "include/system/libhidl/transport/include"
+            "include/system/libfmq/base"
+            "include/system/libhwbinder/include"
+            "include/system/libbase/include"
+            "include/external/fmtlib/include"
+            "include/system/core/libutils/include"
+            "include/system/core/libcutils/include_outside_system"
+            "include/system/logging/liblog/include_vndk"
+            "include/system/core/libprocessgroup/include"
+            "include/system/core/libsystem/include"
+            "include/system/core/libcutils/include"
+            "include/hardware/libhardware/include"
+            "include/frameworks/native/libs/gralloc/types/include"
+            "include/frameworks/native/libs/binder/ndk/include_cpp"
+            "include/frameworks/native/libs/binder/ndk/include_ndk"
+            "include/frameworks/native/libs/binder/ndk/include_platform"
+            "include/frameworks/native/libs/nativewindow/include"
+            "include/frameworks/native/libs/nativebase/include"
+            "include/frameworks/native/libs/ui/include"
+            "include/frameworks/native/libs/ui/include_vndk"
+            "include/frameworks/native/libs/ui/include_types"
+            "include/frameworks/native/libs/arect/include"
+            "include/generated-headers/system/libhidl/transport/manager/1.0/android.hidl.manager@1.0_genc++_headers/gen"
+            "include/generated-headers/system/libhidl/transport/manager/1.1/android.hidl.manager@1.1_genc++_headers/gen"
+            "include/generated-headers/system/libhidl/transport/manager/1.2/android.hidl.manager@1.2_genc++_headers/gen"
+            "include/generated-headers/system/libhidl/transport/base/1.0/android.hidl.base@1.0_genc++_headers/gen"
+            "include/generated-headers/hardware/interfaces/graphics/common/1.0/android.hardware.graphics.common@1.0_genc++_headers/gen"
+            "include/generated-headers/hardware/interfaces/graphics/common/1.1/android.hardware.graphics.common@1.1_genc++_headers/gen"
+            "include/generated-headers/hardware/interfaces/graphics/common/1.2/android.hardware.graphics.common@1.2_genc++_headers/gen"
+            "include/generated-headers/hardware/interfaces/graphics/mapper/4.0/android.hardware.graphics.mapper@4.0_genc++_headers/gen"
+            "include/generated-headers/hardware/interfaces/common/aidl/android.hardware.common-V2-ndk-source/gen/include"
+            "include/generated-headers/hardware/interfaces/graphics/common/aidl/android.hardware.graphics.common-V4-ndk-source/gen/include"
+          )
+          CFLAGS=()
+          for rel in "${INCLUDE_DIRS[@]}"; do
+            if [[ -d "$VNDK_ROOT/$rel" ]]; then CFLAGS+=("-I$VNDK_ROOT/$rel"); fi
+          done
+          LIBS=(
+            "$MAPPER_LIBDIR/android.hardware.graphics.mapper@4.0.so"
+            -L"$MAPPER_LIBDIR" "-Wl,-rpath-link,$MAPPER_LIBDIR"
+            -lgralloctypes -lhidlbase -lhwbinder -lutils -lbase
+            -lcutils -llog -lbinder_ndk -lc++
+            -landroid -ldl
+          )
+          "$CXX" -std=c++17 -O2 -fPIE -pie -fno-exceptions \
+            -fno-unwind-tables -fno-asynchronous-unwind-tables -nostdlib++ \
+            "${CFLAGS[@]}" tools/k60-ahb-mapper4-layout-probe.cpp \
+            -o out/k60-ahb-mapper4-layout-probe "${LIBS[@]}"
+          file out/k60-ahb-mapper4-layout-probe
+          "$READELF" -h out/k60-ahb-mapper4-layout-probe | grep -E "Class:|Machine:|Type:"
+          "$READELF" -d out/k60-ahb-mapper4-layout-probe | grep NEEDED
+          sha256sum out/k60-ahb-mapper4-layout-probe
+          zip -j out/K60-AHB-Mapper4-Layout-Probe.zip out/k60-ahb-mapper4-layout-probe
+
+      - name: Upload diagnostic executable
+        uses: actions/upload-artifact@v4
+        with:
+          name: K60-AHB-Mapper4-Layout-Probe
+          path: out/K60-AHB-Mapper4-Layout-Probe.zip
+          if-no-files-found: error
+          retention-days: 14
