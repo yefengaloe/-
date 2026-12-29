@@ -201,7 +201,7 @@ new = """case DRM_FORMAT_NV12:
 if s.count(old)!=1:
     raise SystemExit(f"vk_android NV12 case anchor mismatch: {s.count(old)}")
 s=s.replace(old,new,1)
-s = "\\n".join(line.rstrip() for line in s.splitlines()) + "\\n"
+s = "\n".join(line.rstrip() for line in s.splitlines()) + "\n"
 vk_android.write_text(s,encoding="utf-8")
 
 # Turnip: preserve only the known compressed variants (plain UBWC and P010 DX).
@@ -275,7 +275,7 @@ s = force_ubwc_pat.sub(
     s,
     count=1,
 )
-s = "\\n".join(line.rstrip() for line in s.splitlines()) + "\\n"
+s = "\n".join(line.rstrip() for line in s.splitlines()) + "\n"
 tu_image.write_text(s,encoding="utf-8")
 print("QCOM_P010_DX_AHB_MAPPING=PASS")
 print("TURNIP_UBWC_DX_MODIFIER=PASS")
