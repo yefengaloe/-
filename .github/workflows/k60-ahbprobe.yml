@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - "tools/k60-ahbprobe.c"
+      - "tools/k60-ahbprobe-v3.c"
       - ".github/workflows/k60-ahbprobe.yml"
   workflow_dispatch:
 
@@ -36,11 +37,16 @@ jobs:
           "$CC" -std=c11 -O2 -fPIE -pie -Wall -Wextra \
             tools/k60-ahbprobe.c -o out/k60-ahbprobe \
             -lvulkan -landroid
-          file out/k60-ahbprobe
-          "$READELF" -h out/k60-ahbprobe | grep -E "Class:|Machine:|Type:"
-          "$READELF" -d out/k60-ahbprobe | grep NEEDED
-          sha256sum out/k60-ahbprobe
-          zip -j out/K60-AHB-P010-Probe-Android15.zip out/k60-ahbprobe
+          "$CC" -std=c11 -O2 -fPIE -pie -Wall -Wextra \
+            tools/k60-ahbprobe-v3.c -o out/k60-ahbprobe-v3 \
+            -lvulkan -landroid
+          for probe in out/k60-ahbprobe out/k60-ahbprobe-v3; do
+            file "$probe"
+            "$READELF" -h "$probe" | grep -E "Class:|Machine:|Type:"
+            "$READELF" -d "$probe" | grep NEEDED
+          done
+          sha256sum out/k60-ahbprobe out/k60-ahbprobe-v3
+          zip -j out/K60-AHB-P010-Probe-Android15.zip out/k60-ahbprobe out/k60-ahbprobe-v3
 
       - name: Upload Android probe
         uses: actions/upload-artifact@v4
