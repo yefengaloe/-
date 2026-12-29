@@ -330,6 +330,147 @@ if s.index("U_GRALLOC_TYPE_QCOM") > s.index("U_GRALLOC_TYPE_GRALLOC4"):
 print("QCOM_GRALLOC_PRIORITY=PASS")
 PY
 
+# 3.56. Hybrid dispatch: QCOM-native metadata for ordinary buffers,
+# Mapper4 metadata only for Qualcomm P010/P010_UBWC AHardwareBuffers.
+# This avoids making generic Mapper4 the global provider on a Qualcomm device.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+
+old_struct = """   struct u_gralloc *fallback_gralloc;
+};"""
+new_struct = """   struct u_gralloc *fallback_gralloc;
+#ifdef USE_IMAPPER4_METADATA_API
+   struct u_gralloc *mapper4_gralloc;
+#endif
+};"""
+if s.count(old_struct) != 1:
+    raise SystemExit(f"QCOM struct anchor mismatch: {s.count(old_struct)}")
+s = s.replace(old_struct, new_struct, 1)
+
+macro_anchor = "#define GRALLOC_MODULE_PERFORM_GET_UBWC_FLAG 9"
+helper = """
+#define GRALLOC_MODULE_PERFORM_GET_UBWC_FLAG 9
+
+static bool
+is_qcom_p010_hal_format(int hal_format)
+{
+   return hal_format == 0x11f || hal_format == 0x124;
+}
+"""
+if s.count(macro_anchor) != 1:
+    raise SystemExit("QCOM perform macro anchor mismatch")
+s = s.replace(macro_anchor, helper.rstrip(), 1)
+
+get_anchor = """   struct qcom_gralloc *gr = (struct qcom_gralloc *)gralloc;
+
+   int drm_fourcc = 0;"""
+get_replacement = """   struct qcom_gralloc *gr = (struct qcom_gralloc *)gralloc;
+
+#ifdef USE_IMAPPER4_METADATA_API
+   /* Use Mapper4 only for the QCOM P010 formats whose plane/modifier
+    * metadata is not exposed reliably by the legacy perform() interface.
+    */
+   if (is_qcom_p010_hal_format(hnd->hal_format) && gr->mapper4_gralloc)
+      return gr->mapper4_gralloc->ops.get_buffer_basic_info(
+         gr->mapper4_gralloc, hnd, out);
+#endif
+
+   int drm_fourcc = 0;"""
+if s.count(get_anchor) != 1:
+    raise SystemExit(f"QCOM get_buffer_info anchor mismatch: {s.count(get_anchor)}")
+s = s.replace(get_anchor, get_replacement, 1)
+
+color_anchor = """static int
+destroy(struct u_gralloc *gralloc)"""
+color_callback = """static int
+get_buffer_color_info(struct u_gralloc *gralloc,
+                      struct u_gralloc_buffer_handle *hnd,
+                      struct u_gralloc_buffer_color_info *out)
+{
+   struct qcom_gralloc *gr = (struct qcom_gralloc *)gralloc;
+
+#ifdef USE_IMAPPER4_METADATA_API
+   if (is_qcom_p010_hal_format(hnd->hal_format) &&
+       gr->mapper4_gralloc &&
+       gr->mapper4_gralloc->ops.get_buffer_color_info)
+      return gr->mapper4_gralloc->ops.get_buffer_color_info(
+         gr->mapper4_gralloc, hnd, out);
+#endif
+
+   *out = (struct u_gralloc_buffer_color_info){
+      .yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601,
+      .sample_range = __DRI_YUV_NARROW_RANGE,
+      .horizontal_siting = __DRI_YUV_CHROMA_SITING_0_5,
+      .vertical_siting = __DRI_YUV_CHROMA_SITING_0_5,
+   };
+
+   return 0;
+}
+
+static int
+destroy(struct u_gralloc *gralloc)"""
+if s.count(color_anchor) != 1:
+    raise SystemExit(f"QCOM destroy anchor mismatch: {s.count(color_anchor)}")
+s = s.replace(color_anchor, color_callback, 1)
+
+old_destroy = """   if (gr->fallback_gralloc)
+      gr->fallback_gralloc->ops.destroy(gr->fallback_gralloc);
+
+   FREE(gr);"""
+new_destroy = """   if (gr->fallback_gralloc)
+      gr->fallback_gralloc->ops.destroy(gr->fallback_gralloc);
+#ifdef USE_IMAPPER4_METADATA_API
+   if (gr->mapper4_gralloc)
+      gr->mapper4_gralloc->ops.destroy(gr->mapper4_gralloc);
+#endif
+
+   FREE(gr);"""
+if s.count(old_destroy) != 1:
+    raise SystemExit(f"QCOM destroy cleanup anchor mismatch: {s.count(old_destroy)}")
+s = s.replace(old_destroy, new_destroy, 1)
+
+old_create = """   gr->fallback_gralloc = u_gralloc_fallback_create();
+
+   return &gr->base;"""
+new_create = """   gr->fallback_gralloc = u_gralloc_fallback_create();
+#ifdef USE_IMAPPER4_METADATA_API
+   gr->mapper4_gralloc = u_gralloc_imapper_api_create();
+   if (gr->mapper4_gralloc)
+      mesa_logi("Mapper4 metadata reserved for Qualcomm P010 AHardwareBuffers");
+   else
+      mesa_logw("Mapper4 P010 metadata provider unavailable; QCOM Gralloc remains active");
+#endif
+
+   return &gr->base;"""
+if s.count(old_create) != 1:
+    raise SystemExit(f"QCOM create anchor mismatch: {s.count(old_create)}")
+s = s.replace(old_create, new_create, 1)
+
+ops_anchor = """   gr->base.ops.get_buffer_basic_info = get_buffer_info;
+   gr->base.ops.destroy = destroy;"""
+ops_replacement = """   gr->base.ops.get_buffer_basic_info = get_buffer_info;
+   gr->base.ops.get_buffer_color_info = get_buffer_color_info;
+   gr->base.ops.destroy = destroy;"""
+if s.count(ops_anchor) != 1:
+    raise SystemExit(f"QCOM ops anchor mismatch: {s.count(ops_anchor)}")
+s = s.replace(ops_anchor, ops_replacement, 1)
+
+checks = [
+    "struct u_gralloc *mapper4_gralloc;",
+    "is_qcom_p010_hal_format(hnd->hal_format) && gr->mapper4_gralloc",
+    "gr->mapper4_gralloc = u_gralloc_imapper_api_create();",
+    "gr->base.ops.get_buffer_color_info = get_buffer_color_info;",
+]
+for token in checks:
+    if token not in s:
+        raise SystemExit("Hybrid QCOM/Mapper4 validation failed: " + token)
+
+p.write_text(s, encoding="utf-8")
+print("QCOM_P010_MAPPER4_SPLIT=PASS")
+PY
+
 # 3.5. Prepare Android 15 VNDK headers/libraries for real IMapper4.
 # Keep android-stub=true for the legacy Android helpers, but explicitly expose
 # the Mapper4 dependency so Mesa can compile u_gralloc_imapper4_api.cpp.
