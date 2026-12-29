@@ -94,7 +94,9 @@ git -C "$MESA" diff --check
 # Fail closed if the expected hardware and Vulkan paths were not added.
 grep -q 'P010_Y' "$MESA/src/freedreno/fdl/fd6_format_table.c" || die "P010 Y-plane mapping missing"
 grep -q 'P010_UV' "$MESA/src/freedreno/fdl/fd6_format_table.c" || die "P010 UV-plane mapping missing"
-grep -q 'is_3d_only_format' "$MESA/src/freedreno/vulkan/tu_clear_blit.cc" || die "P010 3D blit handling missing"
+grep -Eq 'PIPE_FORMAT_X6R10_UNORM|PIPE_FORMAT_X6R10X6G10_UNORM' "$MESA/src/freedreno/vulkan/tu_clear_blit.cc" || die "P010 Vulkan copy/clear path missing"
+echo "P010-related upstream hunks in tu_clear_blit.cc:"
+grep -nE 'X6R10|P010|R3D_COPY' "$MESA/src/freedreno/vulkan/tu_clear_blit.cc" | head -40
 grep -q 'DRM_FORMAT_P010' "$MESA/src/vulkan/runtime/vk_android.c" || die "Android DRM P010 import path missing"
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
 echo "PATCH_VALIDATION=PASS"
