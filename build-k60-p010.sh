@@ -186,6 +186,9 @@ basic_replacement = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
    /* Qualcomm's legacy provider remains authoritative for normal RGB/YUV
     * buffers. Use IMapper4 only for the device-observed P010_UBWC format.
     */
+   if (!hnd || !hnd->handle)
+      return -EINVAL;
+
    if (hnd->hal_format != 0x124) {
       if (!gr4->qcom_fallback)
          return -EINVAL;
@@ -206,13 +209,14 @@ color_replacement = """   gralloc4 *gr4 = (gralloc4 *)gralloc;
    /* Match the legacy QCOM provider's default color metadata for all
     * non-P010_UBWC buffers. Mapper4 color metadata is only needed for 0x124.
     */
+   if (!hnd || !hnd->handle)
+      return -EINVAL;
+
    if (hnd->hal_format != 0x124) {
-      *out = (struct u_gralloc_buffer_color_info) {
-         .yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601,
-         .sample_range = __DRI_YUV_NARROW_RANGE,
-         .horizontal_siting = __DRI_YUV_CHROMA_SITING_0_5,
-         .vertical_siting = __DRI_YUV_CHROMA_SITING_0_5,
-      };
+      out->yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601;
+      out->sample_range = __DRI_YUV_NARROW_RANGE;
+      out->horizontal_siting = __DRI_YUV_CHROMA_SITING_0_5;
+      out->vertical_siting = __DRI_YUV_CHROMA_SITING_0_5;
       return 0;
    }
 
@@ -262,7 +266,8 @@ create_new = """   auto mapper = IMapper::getService();
    gr->qcom_fallback = qcom;
    gr->base.ops.get_buffer_basic_info = mapper4_get_buffer_basic_info;
    gr->base.ops.get_buffer_color_info = mapper4_get_buffer_color_info;
-   /* Deliberately leave get_front_rendering_usage unset, matching QCOM. */
+   /* Deliberately disable FRONT_BUFFER usage, matching QCOM. */
+   gr->base.ops.get_front_rendering_usage = nullptr;
    gr->base.ops.destroy = destroy;"""
 if s.count(create_old) != 1:
     raise SystemExit(f"Mapper4 create anchor mismatch: {s.count(create_old)}")
