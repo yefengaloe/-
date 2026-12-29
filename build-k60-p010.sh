@@ -326,26 +326,13 @@ python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
-old = """   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0)
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-
-   if (info.num_planes > max_planes)
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-
-   bool is_disjoint = false;
-   for (size_t i = 1; i < info.num_planes; i++) {
-      if (info.offsets[i] == 0) {
-         is_disjoint = true;
-         break;
-      }
-   }"""
-new = """   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0)
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-
-   /* QCOM HAL 0x124 exposes [Y data, UV data, Y meta, UV meta].
-    * Plane 2's zero offset is the beginning of the same FD0 allocation,
-    * not a disjoint memory plane. Require this exact format/modifier/count
-    * signature and the expected offset pattern before allowing it.
+needle = "   if (info.num_planes > max_planes)"
+if s.count(needle) != 1:
+    raise SystemExit(f"vk_android plane-count anchor mismatch: {s.count(needle)}")
+special = """   /* QCOM HAL 0x124 exposes [Y data, UV data, Y meta, UV meta].
+    * Plane 2's zero offset starts metadata in the same FD0 image allocation.
+    * FD1 is Gralloc's private MetaData_t sidecar, not a DRM image plane.
+    * Require this exact format/modifier/count/offset signature.
     */
    const bool qcom_p010_ubwc =
       in_hnd->hal_format == 0x124 &&
@@ -355,19 +342,12 @@ new = """   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0)
       info.offsets[0] > 0 && info.offsets[1] > 0 &&
       info.offsets[2] == 0 && info.offsets[3] > 0;
 
-   if (info.num_planes > max_planes)
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-
-   bool is_disjoint = false;
-   for (size_t i = 1; i < info.num_planes; i++) {
-      if (info.offsets[i] == 0 && !qcom_p010_ubwc) {
-         is_disjoint = true;
-         break;
-      }
-   }"""
-if s.count(old) != 1:
-    raise SystemExit(f"vk_android QCOM four-plane validation anchor mismatch: {s.count(old)}")
-s = s.replace(old, new, 1)
+"""
+s = s.replace(needle, special + needle, 1)
+zero_anchor = "if (info.offsets[i] == 0)"
+if s.count(zero_anchor) != 1:
+    raise SystemExit(f"vk_android zero-offset anchor mismatch: {s.count(zero_anchor)}")
+s = s.replace(zero_anchor, "if (info.offsets[i] == 0 && !qcom_p010_ubwc)", 1)
 p.write_text(s, encoding="utf-8")
 print("QCOM_P010_4PLANE_VALIDATION=PASS")
 PY
