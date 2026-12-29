@@ -95,7 +95,7 @@ static void probe_ahb(PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_props,
 
 int main(void)
 {
-    printf("K60_AHB_PROBE_VERSION=1\n");
+    printf("K60_AHB_PROBE_VERSION=2\n");
 
     VkApplicationInfo app = {
         .sType = VK_STRUCTURE_TYPE_APPLICATION_INFO,
