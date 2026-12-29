@@ -225,7 +225,7 @@ if s.count(color_anchor) != 1:
     raise SystemExit(f"Mapper4 color-info dispatch anchor mismatch: {s.count(color_anchor)}")
 s = s.replace(color_anchor, color_replacement, 1)
 
-destroy_old = """   gralloc4 *gr = (gralloc4 *)gralloc;
+destroy_old = """   gralloc4 *gr = (struct gralloc4 *)gralloc;
    delete gr;
 
    return 0;"""
