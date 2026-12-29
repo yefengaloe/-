@@ -5,6 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 static int has_extension(const VkExtensionProperties *props, uint32_t count,
                          const char *name)
@@ -49,6 +52,35 @@ static void probe_ahb(PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_props,
            actual.width, actual.height, actual.layers, actual.format,
            actual.stride, (unsigned long long)actual.usage);
 
+    /* First isolate raw AHB/DMA-BUF import from Gralloc format metadata. */
+    const native_handle_t *native = AHardwareBuffer_getNativeHandle(buffer);
+    printf("NATIVE_HANDLE_FDS=%d INTS=%d\n",
+           native ? native->numFds : -1, native ? native->numInts : -1);
+    if (native && native->numFds > 0) {
+        int fd = native->data[0];
+        struct stat st = {0};
+        int stat_result = fstat(fd, &st);
+        printf("NATIVE_FD0=%d FSTAT_RESULT=%d MODE=0%o SIZE=%lld\n",
+               fd, stat_result, stat_result == 0 ? (unsigned)st.st_mode : 0,
+               stat_result == 0 ? (long long)st.st_size : -1LL);
+        int max_ints = native->numInts < 8 ? native->numInts : 8;
+        for (int i = 0; i < max_ints; ++i)
+            printf("NATIVE_INT_%d=0x%x\n", i, (unsigned)native->data[native->numFds + i]);
+    }
+
+    VkAndroidHardwareBufferPropertiesANDROID raw_props = {
+        .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_PROPERTIES_ANDROID,
+        .pNext = NULL,
+    };
+    VkResult raw_vr = get_props(device, buffer, &raw_props);
+    printf("AHB_VK_RAW_PROPERTIES_RESULT=%d\n", raw_vr);
+    if (raw_vr == VK_SUCCESS) {
+        printf("AHB_VK_RAW_ALLOCATION_SIZE=%llu\n",
+               (unsigned long long)raw_props.allocationSize);
+        printf("AHB_VK_RAW_MEMORY_TYPE_BITS=0x%x\n", raw_props.memoryTypeBits);
+    }
+
+    /* Then request format properties; this is where Mesa invokes u_gralloc. */
     VkAndroidHardwareBufferFormatPropertiesANDROID format_props = {
         .sType = VK_STRUCTURE_TYPE_ANDROID_HARDWARE_BUFFER_FORMAT_PROPERTIES_ANDROID,
         .pNext = NULL,
@@ -59,7 +91,7 @@ static void probe_ahb(PFN_vkGetAndroidHardwareBufferPropertiesANDROID get_props,
     };
 
     VkResult vr = get_props(device, buffer, &props);
-    printf("AHB_VK_PROPERTIES_RESULT=%d\n", vr);
+    printf("AHB_VK_FORMAT_PROPERTIES_RESULT=%d\n", vr);
     if (vr == VK_SUCCESS) {
         printf("AHB_VK_FORMAT=%d\n", format_props.format);
         printf("AHB_VK_EXTERNAL_FORMAT=0x%llx\n",
