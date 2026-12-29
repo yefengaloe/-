@@ -564,36 +564,34 @@ mapper4.write_text(s, encoding="utf-8")
 # Allow zero offsets only for this exact QCOM P010/UBWC two-plane, same-FD
 # normalized layout. Other formats and truly disjoint planes remain rejected.
 s = vk_android.read_text(encoding="utf-8")
-disjoint_pattern = re.compile(
-    r'(?m)^(?P<indent>[ \t]*)bool\s+is_disjoint\s*=\s*false;[ \t]*\r?\n'
-    r'[ \t]*for\s*\(size_t\s+i\s*=\s*1;\s*i\s*<\s*info\.num_planes;\s*i\+\+\)\s*\{[ \t]*\r?\n'
-    r'[ \t]*if\s*\(info\.offsets\[i\]\s*==\s*0\)\s*\{[ \t]*\r?\n'
-    r'[ \t]*is_disjoint\s*=\s*true;[ \t]*\r?\n'
-    r'[ \t]*break;[ \t]*\r?\n'
-    r'[ \t]*\}[ \t]*\r?\n'
-    r'[ \t]*\}'
-)
-matches = list(disjoint_pattern.finditer(s))
-if len(matches) != 1:
-    raise SystemExit(f"vk_android disjoint loop match count: {len(matches)}")
-indent = matches[0].group("indent")
-new_disjoint = (
+disjoint_decl = re.compile(r'(?m)^(?P<indent>[ \t]*)bool\s+is_disjoint\s*=\s*false;\s*$')
+decls = list(disjoint_decl.finditer(s))
+if len(decls) != 1:
+    raise SystemExit(f"vk_android is_disjoint declaration count: {len(decls)}")
+indent = decls[0].group("indent")
+qcom_guard = (
     f"{indent}const bool is_qcom_p010_single_bo =\n"
     f"{indent}   info.drm_fourcc == DRM_FORMAT_NV12 &&\n"
     f"{indent}   info.modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&\n"
     f"{indent}   info.num_planes == 2 &&\n"
     f"{indent}   info.offsets[0] == 0 && info.offsets[1] == 0 &&\n"
     f"{indent}   info.fds[0] >= 0 && info.fds[1] == info.fds[0];\n\n"
-    f"{indent}bool is_disjoint = false;\n"
-    f"{indent}for (size_t i = 1; i < info.num_planes; i++) {{\n"
-    f"{indent}   if (info.offsets[i] == 0 && !is_qcom_p010_single_bo) {{\n"
-    f"{indent}      is_disjoint = true;\n"
-    f"{indent}      break;\n"
-    f"{indent}   }}\n"
-    f"{indent}}}"
 )
-m = matches[0]
-s = s[:m.start()] + new_disjoint + s[m.end():]
+d = decls[0]
+s = s[:d.start()] + qcom_guard + s[d.start():]
+
+disjoint_gate = re.compile(r'(?m)^(?P<indent>[ \t]*)if\s*\(\s*is_disjoint\s*\)')
+gates = list(disjoint_gate.finditer(s))
+if len(gates) != 1:
+    raise SystemExit(f"vk_android is_disjoint rejection gate count: {len(gates)}")
+gate_indent = gates[0].group("indent")
+exception = (
+    f"{gate_indent}/* A zero offset is valid for this normalized one-BO QCOM P010 layout. */\n"
+    f"{gate_indent}if (is_qcom_p010_single_bo)\n"
+    f"{gate_indent}   is_disjoint = false;\n\n"
+)
+g = gates[0]
+s = s[:g.start()] + exception + s[g.start():]
 vk_android.write_text(s, encoding="utf-8")
 
 # Both logical Vulkan planes arrive with offset 0. Build Y and UV FDL
