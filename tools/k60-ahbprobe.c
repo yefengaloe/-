@@ -120,7 +120,7 @@ int main(void)
     vr = vkEnumeratePhysicalDevices(instance, &device_count, physical_devices);
     if (vr != VK_SUCCESS) {
         free(physical_devices);
-        vkDestroyInstance(instance);
+        vkDestroyInstance(instance, NULL);
         return 13;
     }
 
@@ -154,7 +154,7 @@ int main(void)
         physical, NULL, &ext_count, extensions);
     if (vr != VK_SUCCESS) {
         free(extensions);
-        vkDestroyInstance(instance);
+        vkDestroyInstance(instance, NULL);
         return 16;
     }
 
