@@ -171,7 +171,10 @@ cpu = 'x86_64'
 endian = 'little'
 NATIVE
 
-# 5. Build only Turnip: Android ARM64 + KGSL. No Gallium, EGL, GBM, or IMapper5.
+# 5. Build only Turnip: Android ARM64 + KGSL.
+# IMPORTANT: android-stub=true disables dep_android_mapper4 and dep_android_ui
+# in Mesa's top-level meson.build. This build only contains the legacy/QCOM/
+# fallback Gralloc providers; it is NOT Mapper4/Mapper5 metadata-capable.
 rm -rf "$MESA/build" "$WORK/install"
 meson setup "$MESA/build" "$MESA" \
     --cross-file "$WORK/android-aarch64.txt" \
@@ -210,7 +213,7 @@ Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
 ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
-Gralloc target: Qualcomm legacy gralloc + Mapper 4.0; no IMapper5-only backend
+Gralloc target: android-stub=true; legacy/QCOM/fallback providers only. Mapper4 and GraphicBufferMapper metadata backends are NOT compiled.
 Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
