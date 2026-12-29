@@ -19,14 +19,7 @@ using android::hardware::graphics::mapper::V4_0::Error;
 using android::hardware::graphics::mapper::V4_0::IMapper;
 using MetadataType = IMapper::MetadataType;
 
-struct native_handle_view {
-   int version;
-   int numFds;
-   int numInts;
-   int data[];
-};
-
-using get_native_handle_fn = const native_handle_view *(*)(const AHardwareBuffer *);
+using get_native_handle_fn = const native_handle_t *(*)(const AHardwareBuffer *);
 
 static Error
 get_metadata(const android::sp<IMapper> &mapper,
