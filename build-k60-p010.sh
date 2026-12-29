@@ -144,11 +144,11 @@ python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
-pattern = re.compile(r"#if ANDROID_API_LEVEL >= 35(?=\\s*case ChromaSiting::COSITED_VERTICAL:)")
+pattern = re.compile(r"#if ANDROID_API_LEVEL >= 35(?=\s*case ChromaSiting::COSITED_VERTICAL:)")
 if len(pattern.findall(s)) != 1:
     raise SystemExit("Expected exactly one API-35 ChromaSiting guard")
 s = pattern.sub("#if ANDROID_API_LEVEL >= 36", s, count=1)
-if re.search(r"#if ANDROID_API_LEVEL >= 36\\s*case ChromaSiting::COSITED_VERTICAL:", s) is None:
+if re.search(r"#if ANDROID_API_LEVEL >= 36\s*case ChromaSiting::COSITED_VERTICAL:", s) is None:
     raise SystemExit("Item 3 exclusion guard validation failed")
 p.write_text(s, encoding="utf-8")
 print("ITEM3_CHROMA_SITING_RUNTIME_SUPPORT=EXCLUDED")
