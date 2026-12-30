@@ -468,6 +468,7 @@ if s.index(qcom) >= s.index(mapper4):
     raise SystemExit("QCOM provider did not move ahead of Mapper4")
 p.write_text(s, encoding="utf-8")
 print("QCOM_PROVIDER_PRIORITY=AHEAD_OF_MAPPER4")
+print("QCOM_PROVIDER_PRIORITY_PATCH_REV=2")
 PY
 
 # 3.5. Prepare Android 15 VNDK headers/libraries for real IMapper4.
