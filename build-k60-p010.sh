@@ -575,18 +575,15 @@ fail:
 #endif
 """
 s = s.replace(table_anchor, hybrid + '\n' + table_anchor, 1)
-table = 'static const struct u_grallocs {'
+table = '} u_grallocs[] = {'
 if s.count(table) != 1:
-    raise SystemExit("u_gralloc provider table anchor mismatch")
-table_entry = """static const struct u_grallocs {
-   enum u_gralloc_type type;
-   struct u_gralloc *(*create)();
-} u_grallocs[] = {
+    raise SystemExit("u_gralloc provider array anchor mismatch")
+table_entry = """} u_grallocs[] = {
 #ifdef USE_IMAPPER4_METADATA_API
    {.type = U_GRALLOC_TYPE_AUTO, .create = k60_hybrid_create},
 #endif"""
 if s.count(table) != 1:
-    raise SystemExit("provider table declaration mismatch")
+    raise SystemExit("provider array declaration mismatch")
 s = s.replace(table, table_entry, 1)
 if "k60_hybrid_create" not in s or "hnd->hal_format == 0x124 ? gr->mapper4 : gr->qcom" not in s:
     raise SystemExit("Hybrid Gralloc patch validation failed")
