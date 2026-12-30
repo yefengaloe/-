@@ -462,15 +462,16 @@ if mapper4_i >= qcom_i:
 
 if "K60_GRALLOC_SELECTED" in s:
     raise SystemExit("K60 gralloc runtime diagnostic already exists")
-pattern = r"(u_gralloc_cache\\[type\\]\\.u_gralloc->type\\s*=\\s*u_grallocs\\[i\\]\\.type;\\s*u_gralloc_cache\\[type\\]\\.refcount\\s*=\\s*1;)"
-s, count = re.subn(
-    pattern,
-    r'\\1\\n      mesa_logw("K60_GRALLOC_SELECTED requested=%u selected=%u", (unsigned)type, (unsigned)u_grallocs[i].type);',
-    s,
-    count=1,
+anchor = """      u_gralloc_cache[type].u_gralloc->type = u_grallocs[i].type;
+      u_gralloc_cache[type].refcount = 1;"""
+if s.count(anchor) != 1:
+    raise SystemExit("Could not uniquely locate the Gralloc provider success path")
+s = s.replace(
+    anchor,
+    anchor + '\\n      mesa_logw("K60_GRALLOC_SELECTED requested=%u selected=%u", (unsigned)type, (unsigned)u_grallocs[i].type);',
+    1,
 )
-if count != 1:
-    raise SystemExit("Could not place the one-time runtime Gralloc provider diagnostic")
+
 p.write_text(s, encoding="utf-8")
 print("QCOM_PROVIDER_PRIORITY=UPSTREAM_MAPPER4_FIRST")
 print("K60_GRALLOC_RUNTIME_DIAGNOSTIC=PASS")
