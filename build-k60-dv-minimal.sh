@@ -202,6 +202,7 @@ s = force_ubwc_pat.sub(
     s,
     count=1,
 )
+s = "\n".join(line.rstrip() for line in s.splitlines()) + "\n"
 tu_image.write_text(s, encoding="utf-8")
 print("TURNIP_P010_QCOM_DX_MODIFIER=PASS")
 PY
