@@ -219,6 +219,32 @@ grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/fre
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 Gralloc mapping missing"
 echo "DV_MINIMAL_PATCH_VALIDATION=PASS"
 git -C "$MESA" diff --check
+
+# Strict allowlist: no global Gralloc/provider-order or unrelated source edits.
+python3 - "$MESA" <<'PYALLOW'
+import subprocess, sys
+root = sys.argv[1]
+actual = set(subprocess.check_output(
+    ["git", "-C", root, "diff", "--name-only"], text=True
+).splitlines())
+allowed = {
+    "src/freedreno/ci/freedreno-a702-fails.txt",
+    "src/freedreno/vulkan/tu_clear_blit.cc",
+    "src/freedreno/fdl/freedreno_layout.h",
+    "src/freedreno/vulkan/tu_image.cc",
+    "src/freedreno/fdl/fd6_layout.c",
+    "src/freedreno/vulkan/tu_formats.cc",
+    "src/freedreno/fdl/fd6_format_table.c",
+    "src/freedreno/fdl/fd6_view.cc",
+    "src/util/u_gralloc/u_gralloc_internal.c",
+}
+if actual != allowed:
+    print("Unexpected source diff set.", file=sys.stderr)
+    print("Missing:", sorted(allowed - actual), file=sys.stderr)
+    print("Unexpected:", sorted(actual - allowed), file=sys.stderr)
+    raise SystemExit(1)
+print("STRICT_SOURCE_ALLOWLIST=PASS (9 P010/DV-specific source files only)")
+PYALLOW
 git -C "$MESA" diff --stat
 
 # 4. Prepare Android NDK r27d (API 35) cross compiler.
