@@ -457,9 +457,9 @@ qcom = "{.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create}"
 if s.count(mapper4) != 1 or s.count(qcom) != 1:
     raise SystemExit("Unexpected upstream u_gralloc provider table")
 pattern = re.compile(
-    r"(?m)^(\\s*\\{\\.type = U_GRALLOC_TYPE_GRALLOC4,.*\\n)"
-    r"(\\s*\\{\\.type = U_GRALLOC_TYPE_LIBDRM,.*\\n)"
-    r"(\\s*\\{\\.type = U_GRALLOC_TYPE_QCOM,.*\\n)"
+    r"(?m)^(\s*\{\.type = U_GRALLOC_TYPE_GRALLOC4,.*\n)"
+    r"(\s*\{\.type = U_GRALLOC_TYPE_LIBDRM,.*\n)"
+    r"(\s*\{\.type = U_GRALLOC_TYPE_QCOM,.*\n)"
 )
 s, n = pattern.subn(lambda m: m.group(3) + m.group(1) + m.group(2), s, count=1)
 if n != 1:
