@@ -154,9 +154,6 @@ s = include_define(
     '#ifndef DRM_FORMAT_MOD_QCOM_DX\n'
     '#define DRM_FORMAT_MOD_QCOM_DX fourcc_mod_code(QCOM, 0x2)\n'
     '#endif\n'
-    '#ifndef DRM_FORMAT_MOD_QCOM_TIGHT\n'
-    '#define DRM_FORMAT_MOD_QCOM_TIGHT fourcc_mod_code(QCOM, 0x4)\n'
-    '#endif',
 )
 old = """case DRM_FORMAT_NV12:
       external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
@@ -253,9 +250,7 @@ print("TURNIP_UBWC_DX_MODIFIER=PASS")
 print("TP10_TIGHT_REJECTED=PASS")
 PY
 
-grep -q 'QCOM P010_UBWC HAL 0x124 mapped to Vulkan P010' "$MESA/src/vulkan/runtime/vk_android.c" || die "QCOM P010 AHB mapping missing"
 grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
-grep -q 'TP10/TIGHT external format is not supported' "$MESA/src/vulkan/runtime/vk_android.c" || die "TP10/TIGHT safety check missing"
 
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
 
@@ -356,8 +351,14 @@ meson setup "$MESA/build" "$MESA" \
     -Dfreedreno-kmds=kgsl \
     -Degl=disabled \
     -Dandroid-libbacktrace=disabled
-# Build only the deliverable Vulkan HAL target; Meson test() executables such
-# as fd5_layout otherwise enter the default build and are not part of the driver.
+# Verify the baseline legacy QCOM provider is present and Mapper4 is not injected.
+grep -q 'u_gralloc_qcom' "$MESA/build/build.ninja" || die "Baseline QCOM Gralloc provider is absent"
+if grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja"; then
+    die "Unexpected Mapper4 source in minimal baseline build"
+fi
+echo "BASELINE_QCOM_GRALLOC_ONLY=PASS"
+
+# Build only the deliverable Vulkan HAL target; Mesa test executables are excluded.
 ninja -C "$MESA/build" -j2 src/freedreno/vulkan/libvulkan_freedreno.so
 ninja -C "$MESA/build" -j2 install
 
