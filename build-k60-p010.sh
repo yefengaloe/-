@@ -432,6 +432,157 @@ s = s.replace(old, new, 1)
 p.write_text(s, encoding="utf-8")
 print("QCOM_P010_UBWC_FDL_LAYOUT=PASS")
 PY
+# 3.38. Instrument Mapper4 metadata reads without changing their return behavior.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+if '#include "util/log.h"' not in s:
+    first = s.find("\n")
+    if first < 0:
+        raise SystemExit("Mapper4 source has no include section")
+    s = s[:first+1] + '#include "util/log.h"\n' + s[first+1:]
+
+def once(old, new, label):
+    global s
+    n = s.count(old)
+    if n != 1:
+        raise SystemExit(f"{label}: expected one anchor, got {n}")
+    s = s.replace(old, new, 1)
+
+once(
+'''   if (error != Error::NONE)
+      return std::nullopt;
+
+   std::vector<PlaneLayout> plane_layouts;''',
+'''   if (error != Error::NONE) {
+      mesa_loge("K60_M4_FAIL stage=PlaneLayouts_get error=%d", static_cast<int>(error));
+      return std::nullopt;
+   }
+
+   std::vector<PlaneLayout> plane_layouts;''',
+"PlaneLayouts get diagnostic")
+once(
+'''   if (status != android::OK)
+      return std::nullopt;
+
+   return plane_layouts;''',
+'''   if (status != android::OK) {
+      mesa_loge("K60_M4_FAIL stage=PlaneLayouts_decode status=%d bytes=%zu",
+                static_cast<int>(status), encoded_layouts.size());
+      return std::nullopt;
+   }
+
+   mesa_loge("K60_M4_OK stage=PlaneLayouts count=%zu", plane_layouts.size());
+   return plane_layouts;''',
+"PlaneLayouts decode diagnostic")
+once(
+'''   if (gr4->mapper == nullptr)
+      return -EINVAL;
+
+   if (!hnd->handle)
+      return -EINVAL;''',
+'''   if (gr4->mapper == nullptr) {
+      mesa_loge("K60_M4_FAIL stage=mapper_null");
+      return -EINVAL;
+   }
+
+   if (!hnd->handle) {
+      mesa_loge("K60_M4_FAIL stage=native_handle_null");
+      return -EINVAL;
+   }
+
+   mesa_loge("K60_M4_BEGIN hal_format=0x%x numFds=%d numInts=%d handle_version=%d",
+             hnd->hal_format, hnd->handle->numFds, hnd->handle->numInts,
+             hnd->handle->version);''',
+"Mapper4 entry diagnostic")
+once(
+'''   if (err != Error::NONE)
+      return -EINVAL;
+
+   uint32_t drm_fourcc;''',
+'''   if (err != Error::NONE) {
+      mesa_loge("K60_M4_FAIL stage=FourCC_get error=%d", static_cast<int>(err));
+      return -EINVAL;
+   }
+
+   uint32_t drm_fourcc;''',
+"FourCC get diagnostic")
+once(
+'''   if (status != android::OK)
+      return -EINVAL;
+
+   uint64_t drm_modifier;''',
+'''   if (status != android::OK) {
+      mesa_loge("K60_M4_FAIL stage=FourCC_decode status=%d bytes=%zu",
+                static_cast<int>(status), encoded_format.size());
+      return -EINVAL;
+   }
+
+   uint64_t drm_modifier;''',
+"FourCC decode diagnostic")
+once(
+'''   if (err != Error::NONE)
+      return -EINVAL;
+
+   status = android::gralloc4::decodePixelFormatModifier(encoded_modifier,
+                                                         &drm_modifier);
+   if (status != android::OK)
+      return -EINVAL;
+
+   out->drm_fourcc = drm_fourcc;
+   out->modifier = drm_modifier;''',
+'''   if (err != Error::NONE) {
+      mesa_loge("K60_M4_FAIL stage=Modifier_get error=%d", static_cast<int>(err));
+      return -EINVAL;
+   }
+
+   status = android::gralloc4::decodePixelFormatModifier(encoded_modifier,
+                                                         &drm_modifier);
+   if (status != android::OK) {
+      mesa_loge("K60_M4_FAIL stage=Modifier_decode status=%d bytes=%zu",
+                static_cast<int>(status), encoded_modifier.size());
+      return -EINVAL;
+   }
+
+   out->drm_fourcc = drm_fourcc;
+   out->modifier = drm_modifier;
+   mesa_loge("K60_M4_OK stage=FourCC_Modifier fourcc=0x%08x modifier=0x%016llx",
+             drm_fourcc, static_cast<unsigned long long>(drm_modifier));''',
+"Modifier diagnostics")
+once(
+'''   if (!layouts_opt)
+      return -EINVAL;
+
+   std::vector<PlaneLayout> &layouts = *layouts_opt;''',
+'''   if (!layouts_opt) {
+      mesa_loge("K60_M4_FAIL stage=PlaneLayouts");
+      return -EINVAL;
+   }
+
+   std::vector<PlaneLayout> &layouts = *layouts_opt;''',
+"PlaneLayouts optional diagnostic")
+once(
+'''      if (fd_index >= hnd->handle->numFds)
+         return -EINVAL;
+
+      out->fds[i] = hnd->handle->data[fd_index];''',
+'''      if (fd_index >= hnd->handle->numFds) {
+         mesa_loge("K60_M4_FAIL stage=plane_fd_index plane=%u fd_index=%d numFds=%d offset=%lld",
+                   i, fd_index, hnd->handle->numFds,
+                   static_cast<long long>(out->offsets[i]));
+         return -EINVAL;
+      }
+
+      out->fds[i] = hnd->handle->data[fd_index];
+      mesa_loge("K60_M4_PLANE index=%u offset=%lld stride=%lld fd_index=%d fd=%d",
+                i, static_cast<long long>(out->offsets[i]),
+                static_cast<long long>(out->strides[i]), fd_index, out->fds[i]);''',
+"Plane FD diagnostic")
+p.write_text(s, encoding="utf-8")
+print("MAPPER4_STAGE_DIAGNOSTICS=PASS")
+PY
+
 
 # Verify all pieces of the special-case path are present.
 grep -q 'qcom_p010_ubwc' "$MESA/src/vulkan/runtime/vk_android.c" || die "QCOM 4-plane layout exception missing"
