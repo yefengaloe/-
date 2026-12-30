@@ -135,14 +135,15 @@ python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
-anchor = "if (u_gralloc_cache[type].u_gralloc) {"
-if s.count(anchor) != 1:
-    raise SystemExit("Could not uniquely locate Gralloc provider success branch")
-s = s.replace(
-    anchor,
-    anchor + chr(10) + '         mesa_logw("K60_GRALLOC_SELECTED requested=%u selected=%u", (unsigned)type, (unsigned)u_grallocs[i].type);',
-    1,
+pattern = re.compile(
+    r"(?s)\\s*case ChromaSiting::COSITED_VERTICAL:.*?break;\\s*"
+    r"case ChromaSiting::COSITED_BOTH:.*?break;"
 )
+s, n = pattern.subn("", s, count=1)
+if n != 1:
+    raise SystemExit(f"Later AIDL ChromaSiting block mismatch: {n}")
+if "ChromaSiting::COSITED_VERTICAL" in s or "ChromaSiting::COSITED_BOTH" in s:
+    raise SystemExit("Later AIDL ChromaSiting references remain")
 p.write_text(s, encoding="utf-8")
 print("MAPPER4_CHROMA_SITING_LATER_AIDL_CASES=REMOVED")
 PY
@@ -447,33 +448,26 @@ git -C "$MESA" diff --name-only
 # redirect ordinary UI AHardwareBuffers as well as P010 video buffers.
 # Preserve Mapper4 ahead of QCOM and log the provider actually selected once.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" <<'PY'
-import pathlib, re, sys
+import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
 mapper4 = "{.type = U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create}"
 qcom = "{.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create}"
 if s.count(mapper4) != 1 or s.count(qcom) != 1:
     raise SystemExit("Unexpected upstream u_gralloc provider table")
-mapper4_i = s.index(mapper4)
-qcom_i = s.index(qcom)
-if mapper4_i >= qcom_i:
+if s.index(mapper4) >= s.index(qcom):
     raise SystemExit("Upstream Mapper4-before-QCOM order is not present; refusing to reorder providers")
-
 if "K60_GRALLOC_SELECTED" in s:
     raise SystemExit("K60 gralloc runtime diagnostic already exists")
-pattern = re.compile(
-    r'(u_gralloc_cache\[type\]\.u_gralloc->type\s*=\s*u_grallocs\[i\]\.type;\s*u_gralloc_cache\[type\]\.refcount\s*=\s*1;)',
-    re.S,
+
+anchor = "if (u_gralloc_cache[type].u_gralloc) {"
+if s.count(anchor) != 1:
+    raise SystemExit("Could not uniquely locate Gralloc provider success branch")
+s = s.replace(
+    anchor,
+    anchor + chr(10) + '      mesa_logw("K60_GRALLOC_SELECTED requested=%u selected=%u", (unsigned)type, (unsigned)u_grallocs[i].type);',
+    1,
 )
-if len(pattern.findall(s)) != 1:
-    raise SystemExit("Could not uniquely locate the Gralloc provider success path")
-s, count = pattern.subn(
-    lambda match: match.group(1) + chr(10) + '      mesa_logw("K60_GRALLOC_SELECTED requested=%u selected=%u", (unsigned)type, (unsigned)u_grallocs[i].type);',
-    s,
-    count=1,
-)
-if count != 1:
-    raise SystemExit("Could not insert runtime Gralloc provider diagnostic")
 p.write_text(s, encoding="utf-8")
 print("QCOM_PROVIDER_PRIORITY=UPSTREAM_MAPPER4_FIRST")
 print("K60_GRALLOC_RUNTIME_DIAGNOSTIC=PASS")
