@@ -446,6 +446,12 @@ if '#include "util/log.h"' not in s:
 def once(old, new, label):
     global s
     n = s.count(old)
+    if label == "Mapper4 entry diagnostic" and n == 2:
+        # The same null-check pair appears in basic-info and color-info.
+        # The first occurrence is inside mapper4_get_buffer_basic_info(),
+        # which is the path that emits the failing basic-info diagnostic.
+        s = s.replace(old, new, 1)
+        return
     if n != 1:
         raise SystemExit(f"{label}: expected one anchor, got {n}")
     s = s.replace(old, new, 1)
