@@ -1,0 +1,51 @@
+===== TIME =====
+Wed Dec 30 08:22:56 CST 2026
+===== BACKEND PROPERTY =====
+skiavk
+===== SURFACEFLINGER PID =====
+17476
+===== GRAPHICS LIBRARIES IN SURFACEFLINGER =====
+/system/lib64/libEGL.so
+/system/lib64/libGLESv1_CM.so
+/system/lib64/libGLESv2.so
+/system/lib64/libGLESv3.so
+/system/lib64/libvulkan.so
+/vendor/lib64/hw/vulkan.adreno.so
+/vendor/lib64/libadreno_utils.so
+===== VULKAN HAL FILE =====
+ls: invalid option -- Z
+BusyBox v1.33.1-osm0sis (2021-05-06 01:25:17 ADT) multi-call binary.
+
+Usage: ls [-1AaCxdLHRFplinshrSXvctu] [-w WIDTH] [FILE]...
+
+List directory contents
+
+	-1	One column output
+	-a	Include entries which start with .
+	-A	Like -a, but exclude . and ..
+	-x	List by lines
+	-d	List directory entries instead of contents
+	-L	Follow symlinks
+	-H	Follow symlinks on command line
+	-R	Recurse
+	-p	Append / to dir entries
+	-F	Append indicator (one of */=@|) to entries
+	-l	Long listing format
+	-i	List inode numbers
+	-n	List numeric UIDs and GIDs instead of names
+	-s	List allocated blocks
+	-lc	List ctime
+	-lu	List atime
+	--full-time	List full date and time
+	-h	Human readable sizes (1K 243M 2G)
+	--group-directories-first
+	-S	Sort by size
+	-X	Sort by extension
+	-v	Sort by version
+	-t	Sort by mtime
+	-tc	Sort by ctime
+	-tu	Sort by atime
+	-r	Reverse sort order
+	-w N	Format N columns wide
+	--color[={always,never,auto}]	Control coloring
+8d87deba83c8ea9dcd33abf72ad2132041810ef2154d5a7c94e8a9224caa6370  /vendor/lib64/hw/vulkan.adreno.so
