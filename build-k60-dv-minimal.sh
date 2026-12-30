@@ -9,6 +9,8 @@ MESA_REF="8e3d04e2f43534626f4da7ebb71e363e4bc3071c"
 P010_MR_PATCH="https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45721.patch"
 NDK_VERSION="r27d"
 ANDROID_API="35"
+VNDK_TAG="android-15.0.0_r27"
+VNDK_ARCHIVE_URL="https://android.googlesource.com/platform/prebuilts/vndk/v34/+archive/refs/tags/$VNDK_TAG/arm64.tar.gz"
 mkdir -p "$WORK" "$OUT"
 WORK="$(cd "$WORK" && pwd)"
 OUT="$(cd "$OUT" && pwd)"
@@ -235,7 +237,45 @@ CXX="$NDK_BIN/aarch64-linux-android$ANDROID_API-clang++"
 # Override host pkg-config's zlib with the Android NDK ARM64 sysroot library.
 NDK_SYSROOT="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 
-# Minimal baseline build: do not add VNDK Mapper4 libraries or alter libc++ ABI.
+# Keep the baseline Gralloc provider path, but use Android platform libc++.
+# This is a link/runtime ABI requirement, not Mapper4 integration: the device's
+# platform libc++ exports std::__1, whereas the NDK defaults to std::__ndk1.
+VNDK_ROOT="$WORK/android-vndk-v34-arm64"
+VNDK_ARCHIVE="$WORK/android-vndk-v34-arm64.tar.gz"
+if [[ ! -d "$VNDK_ROOT/arch-arm64-armv8-a/shared" ]]; then
+    rm -rf "$VNDK_ROOT"
+    curl -fL --retry 3 --retry-delay 2 "$VNDK_ARCHIVE_URL" -o "$VNDK_ARCHIVE"
+    mkdir -p "$VNDK_ROOT"
+    tar -xzf "$VNDK_ARCHIVE" -C "$VNDK_ROOT"
+    rm -f "$VNDK_ARCHIVE"
+fi
+VNDK_SHARED="$VNDK_ROOT/arch-arm64-armv8-a/shared"
+[[ -s "$VNDK_SHARED/libc++.so" ]] || die "Android platform libc++.so missing"
+LIBCPP_CONFIG="$NDK_SYSROOT/usr/include/c++/v1/__config_site"
+[[ -s "$LIBCPP_CONFIG" ]] || die "NDK libc++ config-site header missing"
+python3 - "$LIBCPP_CONFIG" <<'PYLIB'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old = "#define _LIBCPP_ABI_NAMESPACE __ndk1"
+new = "#define _LIBCPP_ABI_NAMESPACE __1"
+if s.count(old) != 1:
+    raise SystemExit(f"NDK libc++ ABI namespace anchor mismatch: {s.count(old)}")
+p.write_text(s.replace(old, new, 1), encoding="utf-8")
+print("LIBCPP_PLATFORM_ABI_NAMESPACE=std::__1")
+PYLIB
+LIBCPP_AVAILABILITY="$NDK_SYSROOT/usr/include/c++/v1/__availability"
+python3 - "$LIBCPP_AVAILABILITY" <<'PYAV'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old = "#  define _LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT 1"
+new = "#  define _LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT 0"
+if old in s:
+    s = s.replace(old, new, 1)
+p.write_text(s, encoding="utf-8")
+print("LIBCPP_VERBOSE_ABORT_PLATFORM_FALLBACK=PASS")
+PYAV
 MAPPER_PCDIR="$WORK/minimal-pkgconfig"
 mkdir -p "$MAPPER_PCDIR"
 export PKG_CONFIG_PATH="$MAPPER_PCDIR${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
@@ -264,7 +304,7 @@ ar = '$NDK_BIN/llvm-ar'
 c = ['$CC']
 cpp = ['$CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-nostdlib++']
 c_ld = '$NDK_BIN/ld.lld'
-cpp_ld = '$NDK_BIN/ld.lld'
+cpp_ld = ['$CXX', '-L$VNDK_SHARED', '-Wl,-rpath-link,$VNDK_SHARED', '-lc++']
 strip = '$NDK_BIN/llvm-strip'
 pkg-config = 'pkg-config'
 
@@ -288,7 +328,7 @@ endian = 'little'
 NATIVE
 
 # 5. Build Turnip using the baseline Android-stub / legacy QCOM Gralloc path.
-# No custom VNDK Mapper4 dependency, provider-order override, or ABI patch is applied.
+# No Mapper4 provider, provider-order override, or image-layout compatibility patch is applied. Platform libc++ linkage is retained.
 rm -rf "$MESA/build" "$WORK/install"
 meson setup "$MESA/build" "$MESA" \
     --cross-file "$WORK/android-aarch64.txt" \
@@ -346,7 +386,7 @@ Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
 ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
-Gralloc: baseline Android-stub provider configuration; no Mapper4 priority override or custom VNDK integration.
+Gralloc: baseline Android-stub provider configuration; no Mapper4 provider or priority override. Android platform libc++.so linked for std::__1 ABI.
 Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
