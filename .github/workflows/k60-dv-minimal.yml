@@ -1,0 +1,46 @@
+name: K60 minimal Dolby Vision P010 build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "build-k60-dv-minimal.sh"
+      - ".github/workflows/k60-dv-minimal.yml"
+      - "vulkan.adreno.so"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-minimal-dv:
+    name: Mesa 27 minimal P010 / Android 15 / KGSL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout original driver and minimal build recipe
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git curl unzip zip ninja-build flex bison \
+            glslang-tools pkg-config python3-pip patchelf file
+          python3 -m pip install --user --break-system-packages \
+            meson mako pyyaml packaging
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build minimal Dolby Vision support
+        run: bash ./build-k60-dv-minimal.sh
+
+      - name: Upload minimal driver artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: K60-DV-Minimal-Original-Gralloc
+          path: |
+            out-dv-minimal/vulkan.adreno.so
+            out-dv-minimal/K60_Turnip_P010_Mesa27.0_8e3d04e.zip
+            out-dv-minimal/build-info.txt
+          if-no-files-found: error
+          retention-days: 14
