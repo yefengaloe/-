@@ -40,47 +40,6 @@ ACTUAL="$(git -C "$MESA" rev-parse HEAD)"
 [[ "$ACTUAL" == "$MESA_REF" ]] || die "Mesa ref mismatch: $ACTUAL"
 echo "BASE_COMMIT=$ACTUAL"
 
-#!/usr/bin/env bash
-set -Eeuo pipefail
-
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-WORK="$ROOT/work"
-OUT="$ROOT/out"
-MESA_REPO="https://gitlab.freedesktop.org/mesa/mesa.git"
-MESA_REF="8e3d04e2f43534626f4da7ebb71e363e4bc3071c"
-P010_MR_PATCH="https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45721.patch"
-NDK_VERSION="r27d"
-ANDROID_API="35"
-VNDK_TAG="android-15.0.0_r27"
-VNDK_ARCHIVE_URL="https://android.googlesource.com/platform/prebuilts/vndk/v34/+archive/refs/tags/$VNDK_TAG/arm64.tar.gz"
-mkdir -p "$WORK" "$OUT"
-WORK="$(cd "$WORK" && pwd)"
-OUT="$(cd "$OUT" && pwd)"
-
-die() { echo "ERROR: $*" >&2; exit 1; }
-log() { echo "::group::$*"; }
-
-command -v git >/dev/null || die "git missing"
-command -v curl >/dev/null || die "curl missing"
-command -v unzip >/dev/null || die "unzip missing"
-command -v zip >/dev/null || die "zip missing"
-command -v meson >/dev/null || die "meson missing"
-command -v ninja >/dev/null || die "ninja missing"
-command -v glslangValidator >/dev/null || die "glslangValidator missing"
-command -v patchelf >/dev/null || die "patchelf missing"
-
-# 1. Fetch exactly the Mesa commit currently used by the device's driver.
-MESA="$WORK/mesa"
-rm -rf "$MESA"
-git init -q "$MESA"
-git -C "$MESA" remote add origin "$MESA_REPO"
-echo "Fetching Mesa $MESA_REF"
-git -C "$MESA" fetch --depth=1 origin "$MESA_REF"
-git -C "$MESA" -c advice.detachedHead=false checkout -q FETCH_HEAD
-ACTUAL="$(git -C "$MESA" rev-parse HEAD)"
-[[ "$ACTUAL" == "$MESA_REF" ]] || die "Mesa ref mismatch: $ACTUAL"
-echo "BASE_COMMIT=$ACTUAL"
-
 # 2. Stage 1: teach Mesa's Qualcomm gralloc path that both QCOM P010 HAL
 # formats (including UBWC 0x124) are semiplanar DRM_FORMAT_P010. Do not
 # overwrite modifier metadata; the QCOM perform() query remains authoritative.
