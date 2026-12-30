@@ -443,10 +443,9 @@ echo "PATCH_VALIDATION=PASS"
 git -C "$MESA" diff --stat
 git -C "$MESA" diff --name-only
 
-# 3.55. Keep Mesa's upstream AUTO provider priority unchanged.
-# The provider instance is cached globally, so a QCOM-first override would
-# redirect ordinary UI AHardwareBuffers as well as P010 video buffers.
-# Preserve Mapper4 ahead of QCOM and log the provider actually selected once.
+# 3.55. Retain Mesa's upstream fallback provider ordering. AUTO is handled
+# by the format-aware dispatcher added below; explicit provider requests and
+# all fallback paths retain the upstream Mapper4-before-QCOM order.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -456,21 +455,10 @@ qcom = "{.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create}"
 if s.count(mapper4) != 1 or s.count(qcom) != 1:
     raise SystemExit("Unexpected upstream u_gralloc provider table")
 if s.index(mapper4) >= s.index(qcom):
-    raise SystemExit("Upstream Mapper4-before-QCOM order is not present; refusing to reorder providers")
+    raise SystemExit("Upstream Mapper4-before-QCOM order is not present")
 if "K60_GRALLOC_SELECTED" in s:
-    raise SystemExit("K60 gralloc runtime diagnostic already exists")
-
-anchor = "if (u_gralloc_cache[type].u_gralloc != NULL) {"
-if s.count(anchor) != 1:
-    raise SystemExit("Could not uniquely locate actual Gralloc provider success branch")
-s = s.replace(
-    anchor,
-    anchor + chr(10) + '      mesa_logw("K60_GRALLOC_SELECTED requested=%u selected=%u", (unsigned)type, (unsigned)u_grallocs[i].type);',
-    1,
-)
-p.write_text(s, encoding="utf-8")
-print("QCOM_PROVIDER_PRIORITY=UPSTREAM_MAPPER4_FIRST")
-print("K60_GRALLOC_RUNTIME_DIAGNOSTIC=PASS")
+    raise SystemExit("Unexpected diagnostic code in upstream source")
+print("UPSTREAM_FALLBACK_PROVIDER_ORDER=PASS")
 PY
 
 # 3.56. Use a format-aware AUTO dispatcher instead of making Mapper4 the
