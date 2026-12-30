@@ -136,7 +136,7 @@ import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
 pattern = re.compile(
-    r"(?s)\\s*case ChromaSiting::COSITED_VERTICAL:.*?break;\\s*"
+    r"(?s)\s*case ChromaSiting::COSITED_VERTICAL:.*?break;\s*"
     r"case ChromaSiting::COSITED_BOTH:.*?break;"
 )
 s, n = pattern.subn("", s, count=1)
