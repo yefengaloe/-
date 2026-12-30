@@ -136,9 +136,9 @@ import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
 pattern = re.compile(
-    r"(?m)^#if ANDROID_API_LEVEL >= 35\\n"
-    r"\\s*case ChromaSiting::COSITED_VERTICAL:.*?"
-    r"^#endif\\n",
+    r"(?m)^#if ANDROID_API_LEVEL >= 35\n"
+    r"\s*case ChromaSiting::COSITED_VERTICAL:.*?"
+    r"^#endif\n",
     re.S,
 )
 s, n = pattern.subn("", s, count=1)
