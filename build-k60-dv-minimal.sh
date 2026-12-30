@@ -242,15 +242,17 @@ NDK_SYSROOT="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 # platform libc++ exports std::__1, whereas the NDK defaults to std::__ndk1.
 VNDK_ROOT="$WORK/android-vndk-v34-arm64"
 VNDK_ARCHIVE="$WORK/android-vndk-v34-arm64.tar.gz"
-if [[ ! -d "$VNDK_ROOT/arch-arm64-armv8-a/shared" ]]; then
+# Googlesource archives the requested arm64/ subtree including its leading
+# directory. libc++ is in the VNDK-SP partition, not shared/ root.
+VNDK_SHARED="$VNDK_ROOT/arm64/arch-arm64-armv8-a/shared/vndk-sp"
+if [[ ! -s "$VNDK_SHARED/libc++.so" ]]; then
     rm -rf "$VNDK_ROOT"
     curl -fL --retry 3 --retry-delay 2 "$VNDK_ARCHIVE_URL" -o "$VNDK_ARCHIVE"
     mkdir -p "$VNDK_ROOT"
     tar -xzf "$VNDK_ARCHIVE" -C "$VNDK_ROOT"
     rm -f "$VNDK_ARCHIVE"
 fi
-VNDK_SHARED="$VNDK_ROOT/arch-arm64-armv8-a/shared"
-[[ -s "$VNDK_SHARED/libc++.so" ]] || die "Android platform libc++.so missing"
+[[ -s "$VNDK_SHARED/libc++.so" ]] || die "Android VNDK-SP libc++.so missing at expected archive path: $VNDK_SHARED/libc++.so"
 LIBCPP_CONFIG="$NDK_SYSROOT/usr/include/c++/v1/__config_site"
 [[ -s "$LIBCPP_CONFIG" ]] || die "NDK libc++ config-site header missing"
 python3 - "$LIBCPP_CONFIG" <<'PYLIB'
