@@ -529,23 +529,19 @@ once(
 "FourCC decode diagnostic")
 once(
 '''   if (err != Error::NONE)
+      return -EINVAL;''',
+'''   if (err != Error::NONE) {
+      mesa_loge("K60_M4_FAIL stage=Modifier_get error=%d", static_cast<int>(err));
       return -EINVAL;
-
-   status = android::gralloc4::decodePixelFormatModifier(encoded_modifier,
-                                                         &drm_modifier);
-   if (status != android::OK)
+   }''',
+"Modifier get diagnostic")
+once(
+'''   if (status != android::OK)
       return -EINVAL;
 
    out->drm_fourcc = drm_fourcc;
    out->modifier = drm_modifier;''',
-'''   if (err != Error::NONE) {
-      mesa_loge("K60_M4_FAIL stage=Modifier_get error=%d", static_cast<int>(err));
-      return -EINVAL;
-   }
-
-   status = android::gralloc4::decodePixelFormatModifier(encoded_modifier,
-                                                         &drm_modifier);
-   if (status != android::OK) {
+'''   if (status != android::OK) {
       mesa_loge("K60_M4_FAIL stage=Modifier_decode status=%d bytes=%zu",
                 static_cast<int>(status), encoded_modifier.size());
       return -EINVAL;
@@ -555,7 +551,7 @@ once(
    out->modifier = drm_modifier;
    mesa_loge("K60_M4_OK stage=FourCC_Modifier fourcc=0x%08x modifier=0x%016llx",
              drm_fourcc, static_cast<unsigned long long>(drm_modifier));''',
-"Modifier diagnostics")
+"Modifier decode diagnostic")
 once(
 '''   if (!layouts_opt)
       return -EINVAL;
