@@ -338,7 +338,7 @@ ar = '$NDK_BIN/llvm-ar'
 c = ['$CC']
 cpp = ['$CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-nostdlib++']
 c_ld = '$NDK_BIN/ld.lld'
-cpp_ld = ['$CXX', '-L$VNDK_SHARED', '-Wl,-rpath-link,$VNDK_SHARED', '-lc++']
+cpp_ld = ['$NDK_BIN/ld.lld', '-L$VNDK_SHARED', '-Wl,-rpath-link,$VNDK_SHARED', '-lc++']
 strip = '$NDK_BIN/llvm-strip'
 pkg-config = 'pkg-config'
 
