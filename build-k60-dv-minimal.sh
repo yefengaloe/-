@@ -89,6 +89,52 @@ assert s.count("drm_fourcc == DRM_FORMAT_P010") == 1
 print("Stage 1 OK: HAL 0x11f/0x124 -> DRM_FORMAT_P010, logical plane count=2; QCOM modifier query unchanged.")
 PY
 
+# 2.1. Make the HAL 0x124 primary-image-FD rule explicit in the legacy QCOM path.
+# P010 is exposed as two logical planes (Y and interleaved UV); FD1 is the
+# private Gralloc metadata sidecar and must never be used as an image plane.
+# This deliberately does not enable or depend on Mapper4.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" <<'PYQCOM'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old = """   ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);
+   if (ret)
+      return ret;
+
+   out->fds[1] = out->fds[0] = hnd->handle->data[0];
+   if (out->num_planes == 3)
+      out->fds[2] = hnd->handle->data[0];
+"""
+new = """   ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);
+   if (ret)
+      return ret;
+
+   if (hnd->hal_format == 0x124) {
+      if (!hnd->handle || hnd->handle->numFds < 1 ||
+          out->drm_fourcc != DRM_FORMAT_P010 || out->num_planes != 2)
+         return -EINVAL;
+
+      /* HAL 0x124: Y and UV belong to native_handle FD0.
+       * FD1 is the private Gralloc MetaData_t sidecar.
+       */
+      out->fds[0] = hnd->handle->data[0];
+      out->fds[1] = hnd->handle->data[0];
+      return 0;
+   }
+
+   out->fds[1] = out->fds[0] = hnd->handle->data[0];
+   if (out->num_planes == 3)
+      out->fds[2] = hnd->handle->data[0];
+"""
+if s.count(old) != 1:
+    raise SystemExit(f"QCOM legacy FD0 guard anchor mismatch: {s.count(old)}")
+s = s.replace(old, new, 1)
+if "hnd->hal_format == 0x124" not in s or "out->fds[1] = hnd->handle->data[0]" not in s:
+    raise SystemExit("QCOM legacy FD0 guard content validation failed")
+p.write_text(s, encoding="utf-8")
+print("QCOM_P010_LEGACY_FD0_GUARD=PASS (HAL 0x124, P010, 2 logical planes, FD0 only)")
+PYQCOM
+
 # 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
 PATCH="$WORK/mesa-mr-45721.patch"
 curl -fL --retry 3 --retry-delay 2 "$P010_MR_PATCH" -o "$PATCH"
@@ -213,6 +259,7 @@ grep -q 'case DRM_FORMAT_P010:' "$MESA/src/vulkan/runtime/vk_android.c" || die "
 grep -q 'VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream Vulkan P010 mapping missing"
 
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
+grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" || die "QCOM P010 legacy FD0 guard missing"
 
 
 grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
@@ -237,6 +284,7 @@ allowed = {
     "src/freedreno/fdl/fd6_format_table.c",
     "src/freedreno/fdl/fd6_view.cc",
     "src/util/u_gralloc/u_gralloc_internal.c",
+    "src/util/u_gralloc/u_gralloc_qcom.c",
 }
 if actual != allowed:
     print("Unexpected source diff set.", file=sys.stderr)
@@ -436,7 +484,7 @@ Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; 
-QCOM HAL 0x124 is mapped through the baseline legacy Gralloc P010 path; no four-plane Mapper4 remapping or FDL offset rewrite is applied.
+QCOM HAL 0x124 uses the legacy Gralloc P010 path with an explicit FD0-only guard for its two logical planes; FD1 remains private metadata. No four-plane Mapper4 remapping or FDL offset rewrite is applied.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
