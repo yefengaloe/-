@@ -276,12 +276,20 @@ if [[ ! -d "$VNDK_ROOT" ]]; then
     tar -xzf "$VNDK_ARCHIVE" -C "$VNDK_ROOT"
     rm -f "$VNDK_ARCHIVE"
 fi
-# Do not assume Googlesource's archive prefix or VNDK partition layout.
-LIBCPP_SO="$(find "$VNDK_ROOT" -type f -name 'libc++.so' -print -quit)"
+# The VNDK archive contains multiple ABI variants. Select ELF64 AArch64,
+# never the first libc++.so (which may be the 32-bit ARM variant).
+LIBCPP_SO=""
+while IFS= read -r -d '' candidate; do
+    if "$NDK_BIN/llvm-readelf" -h "$candidate" 2>/dev/null | grep -q 'Class:.*ELF64' &&
+       "$NDK_BIN/llvm-readelf" -h "$candidate" 2>/dev/null | grep -q 'Machine:.*AArch64'; then
+        LIBCPP_SO="$candidate"
+        break
+    fi
+done < <(find "$VNDK_ROOT" -type f -name 'libc++.so' -print0)
 if [[ -z "$LIBCPP_SO" || ! -s "$LIBCPP_SO" ]]; then
     echo "VNDK_ARCHIVE_LAYOUT:"
-    find "$VNDK_ROOT" -maxdepth 7 -type f | grep -E '/(libc\+\+|libc\+\+_shared|libc\+\+_static|libc\+\+\.so)' | head -n 80 || true
-    die "Android VNDK archive contains no libc++.so"
+    find "$VNDK_ROOT" -type f -name 'libc++.so' -exec file {} \; || true
+    die "Android VNDK archive contains no ELF64 AArch64 libc++.so"
 fi
 VNDK_SHARED="$(dirname "$LIBCPP_SO")"
 echo "ANDROID_PLATFORM_LIBCPP=$LIBCPP_SO"
@@ -340,7 +348,7 @@ pkg-config = 'pkg-config'
 c = ['$CC']
 cpp = ['$CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-nostdlib++']
 c_ld = '$NDK_BIN/ld.lld'
-cpp_ld = '$CXX'
+cpp_ld = '$NDK_BIN/ld.lld'
 
 [built-in options]
 cpp_link_args = ['-L$VNDK_SHARED', '-Wl,-rpath-link,$VNDK_SHARED', '-lc++']
