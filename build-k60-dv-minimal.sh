@@ -335,6 +335,7 @@ echo "ANDROID_ZLIB_TARGET=$ZLIB_LIB"
 cat > "$WORK/android-aarch64.txt" <<CROSS
 [binaries]
 ar = '$NDK_BIN/llvm-ar'
+strip = '$NDK_BIN/llvm-strip'
 c = ['$CC']
 cpp = ['$CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-nostdlib++']
 c_ld = '$NDK_BIN/ld.lld'
@@ -342,7 +343,6 @@ cpp_ld = '$CXX'
 
 [built-in options]
 cpp_link_args = ['-L$VNDK_SHARED', '-Wl,-rpath-link,$VNDK_SHARED', '-lc++']
-strip = '$NDK_BIN/llvm-strip'
 pkg-config = 'pkg-config'
 
 [host_machine]
