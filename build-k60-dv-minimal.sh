@@ -132,65 +132,29 @@ PY
 # 3.3. Handle Qualcomm's P010_UBWC metadata representation.
 # HIDL Mapper4 reports HAL 0x124 as DRM_FORMAT_NV12 + QCOM_COMPRESSED|DX.
 # QCOM_TIGHT is the distinct TP10 packing and must NOT be treated as P010.
-python3 - "$MESA/src/vulkan/runtime/vk_android.c" "$MESA/src/freedreno/vulkan/tu_image.cc" <<'PY'
+python3 - "$MESA/src/freedreno/vulkan/tu_image.cc" <<'PY'
 import pathlib, re, sys
 
-vk_android = pathlib.Path(sys.argv[1])
-tu_image = pathlib.Path(sys.argv[2])
-
-def include_define(path, define_name, define_line):
-    s = path.read_text(encoding="utf-8")
-    if define_name in s:
-        return s
+tu_image = pathlib.Path(sys.argv[1])
+s = tu_image.read_text(encoding="utf-8")
+if "DRM_FORMAT_MOD_QCOM_DX" not in s:
     anchor = '#include "drm-uapi/drm_fourcc.h"\n'
     if s.count(anchor) != 1:
-        raise SystemExit(f"{path}: drm_fourcc include anchor mismatch")
-    s = s.replace(anchor, anchor + define_line + "\n", 1)
-    return s
+        raise SystemExit(f"{tu_image}: drm_fourcc include anchor mismatch")
+    s = s.replace(
+        anchor,
+        anchor + '#ifndef DRM_FORMAT_MOD_QCOM_DX\n#define DRM_FORMAT_MOD_QCOM_DX fourcc_mod_code(QCOM, 0x2)\n#endif\n',
+        1,
+    )
 
-# Vulkan common AHB format resolver: HAL 0x124 is explicitly P010_UBWC.
-s = include_define(
-    vk_android, "DRM_FORMAT_MOD_QCOM_DX",
-    '#ifndef DRM_FORMAT_MOD_QCOM_DX\n'
-    '#define DRM_FORMAT_MOD_QCOM_DX fourcc_mod_code(QCOM, 0x2)\n'
-    '#endif\n'
-)
-old = """case DRM_FORMAT_NV12:
-      external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
-      break;"""
-new = """case DRM_FORMAT_P010:
-      /* Qualcomm HAL 0x11f/0x124 is semiplanar 10-bit P010. */
-      external_format = VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
-      mesa_logi("QCOM P010 HAL mapped to Vulkan P010");
-      break;
-   case DRM_FORMAT_NV12:
-      external_format = VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
-      break;"""
-if s.count(old)!=1:
-    raise SystemExit(f"vk_android NV12 case anchor mismatch: {s.count(old)}")
-s=s.replace(old,new,1)
-s = "\n".join(line.rstrip() for line in s.splitlines()) + "\n"
-vk_android.write_text(s,encoding="utf-8")
-
-# Turnip: preserve only the known compressed variants (plain UBWC and P010 DX).
-s = include_define(
-    tu_image, "DRM_FORMAT_MOD_QCOM_DX",
-    '#ifndef DRM_FORMAT_MOD_QCOM_DX\n'
-    '#define DRM_FORMAT_MOD_QCOM_DX fourcc_mod_code(QCOM, 0x2)\n'
-    '#endif\n'
-    '#ifndef DRM_FORMAT_MOD_QCOM_TIGHT\n'
-    '#define DRM_FORMAT_MOD_QCOM_TIGHT fourcc_mod_code(QCOM, 0x4)\n'
-    '#endif',
-)
-# Modifier-list path. Mesa's pinned source may additionally guard UBWC with
-# !compression_disabled; support both source forms without dropping that guard.
+# Accept the QCOM DX variant alongside ordinary UBWC for P010 AHB images.
 pattern = re.compile(
     r'if\s*\(\s*mod_info->pDrmFormatModifiers\[i\]\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED'
     r'(?:\s*&&\s*!compression_disabled)?\s*\)\s*'
     r'modifier\s*=\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*;'
 )
 m = list(pattern.finditer(s))
-if len(m)!=1:
+if len(m) != 1:
     raise SystemExit(f"tu_image modifier-list selector: expected one match, got {len(m)}")
 has_compression_disabled = "compression_disabled" in s
 guard = " && !compression_disabled" if has_compression_disabled else ""
@@ -198,24 +162,22 @@ replacement = """const uint64_t candidate_modifier = mod_info->pDrmFormatModifie
             if ((candidate_modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||
                  candidate_modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))""" + guard + """)
                modifier = candidate_modifier;"""
-s = pattern.sub(replacement,s,count=1)
+s = pattern.sub(replacement, s, count=1)
 
-# Explicit modifier path: reject TP10/TIGHT instead of interpreting it as P010.
 explicit_pattern = re.compile(
     r'assert\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_LINEAR\s*\|\|\s*'
     r'modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*;'
 )
 m = list(explicit_pattern.finditer(s))
-if len(m)!=1:
+if len(m) != 1:
     raise SystemExit(f"tu_image explicit-modifier validator: expected one match, got {len(m)}")
 explicit_guard = """
-         if (modifier != DRM_FORMAT_MOD_LINEAR &&
-             modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED &&
-             modifier != (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))
-            return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);"""
-s = explicit_pattern.sub(explicit_guard,s,count=1)
+          if (modifier != DRM_FORMAT_MOD_LINEAR &&
+              modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED &&
+              modifier != (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))
+             return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);"""
+s = explicit_pattern.sub(explicit_guard, s, count=1)
 
-# Keep the original compression-control safety check while extending it to DX UBWC.
 s = re.sub(
     r'assert\s*\(\s*modifier\s*!=\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\|\|\s*!compression_disabled\s*\)\s*;',
     'assert((modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED && modifier != '
@@ -223,39 +185,33 @@ s = re.sub(
     s,
     count=1,
 )
-
-# Force UBWC for either supported compressed layout, including P010 DX.
 force_ubwc_pat = re.compile(
     r'if\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*'
     r'\{\s*assert\s*\(\s*!force_linear_tile\s*\)\s*;\s*'
     r'ubwc_enabled\s*=\s*true\s*;\s*force_ubwc\s*=\s*true\s*;\s*\}'
 )
-m = list(force_ubwc_pat.finditer(s))
-if len(m) != 1:
-    raise SystemExit(f"tu_image force_ubwc block: expected one match, got {len(m)}")
+if len(list(force_ubwc_pat.finditer(s))) != 1:
+    raise SystemExit("tu_image force_ubwc block mismatch")
 s = force_ubwc_pat.sub(
-    'if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||\\n'
-    '          modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) {\\n'
-    '         assert(!force_linear_tile);\\n'
-    '         ubwc_enabled = true;\\n'
-    '         force_ubwc = true;\\n'
+    'if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||\n'
+    '          modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) {\n'
+    '         assert(!force_linear_tile);\n'
+    '         ubwc_enabled = true;\n'
+    '         force_ubwc = true;\n'
     '      }',
     s,
     count=1,
 )
-s = "\n".join(line.rstrip() for line in s.splitlines()) + "\n"
-tu_image.write_text(s,encoding="utf-8")
-print("QCOM_P010_DX_AHB_MAPPING=PASS")
-print("TURNIP_UBWC_DX_MODIFIER=PASS")
-print("TP10_TIGHT_REJECTED=PASS")
+tu_image.write_text(s, encoding="utf-8")
+print("TURNIP_P010_QCOM_DX_MODIFIER=PASS")
 PY
-
 grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
+grep -q 'case DRM_FORMAT_P010:' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream P010 AHB format resolver missing"
+grep -q 'VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream Vulkan P010 mapping missing"
 
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
 
 
-grep -q 'QCOM P010 HAL mapped to Vulkan P010' "$MESA/src/vulkan/runtime/vk_android.c" || die "Direct P010 AHB mapping missing"
 grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 Gralloc mapping missing"
 echo "DV_MINIMAL_PATCH_VALIDATION=PASS"
