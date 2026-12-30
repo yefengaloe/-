@@ -127,27 +127,28 @@ for rel, tokens in checks.items():
 print("MR !45721 validation OK: all 8 expected changed files and P010 hardware/Vulkan handling markers are present.")
 PY
 
-# 3.4. Keep Mesa 27's Mapper4 source compatible with Android 15 AIDL v4.
-# ChromaSiting values 4/5 were added to the later AIDL v5 API; Android 15
-# VNDK v34 exposes AIDL v4 headers, so spell those stable numeric values
-# explicitly rather than referring to enumerators absent from the v34 header.
+# 3.4. Do not reinterpret later AIDL ChromaSiting values in the Android 15
+# Mapper4 path. Mesa's API-level guard includes values absent from the Android
+# 15 VNDK v34 AIDL v4 headers; remove that later-AIDL-only switch block and let
+# unknown values take Mesa's existing neutral 0.5/0.5 default.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
-import pathlib, sys
+import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
-replacements = {
-    "case ChromaSiting::COSITED_VERTICAL:": "case static_cast<ChromaSiting>(4):",
-    "case ChromaSiting::COSITED_BOTH:": "case static_cast<ChromaSiting>(5):",
-}
-for old, new in replacements.items():
-    if s.count(old) != 1:
-        raise SystemExit(f"Expected one Android 16-only enum reference: {old}; found {s.count(old)}")
-    s = s.replace(old, new, 1)
+pattern = re.compile(
+    r"(?m)^#if ANDROID_API_LEVEL >= 35\\n"
+    r"\\s*case ChromaSiting::COSITED_VERTICAL:.*?"
+    r"^#endif\\n",
+    re.S,
+)
+s, n = pattern.subn("", s, count=1)
+if n != 1:
+    raise SystemExit(f"Later AIDL ChromaSiting block mismatch: {n}")
+if "ChromaSiting::COSITED_VERTICAL" in s or "ChromaSiting::COSITED_BOTH" in s:
+    raise SystemExit("Later AIDL ChromaSiting references remain")
 p.write_text(s, encoding="utf-8")
-print("MAPPER4_CHROMA_SITING_AIDL_V4_COMPAT=PASS")
+print("MAPPER4_CHROMA_SITING_LATER_AIDL_CASES=REMOVED")
 PY
-grep -q 'static_cast<ChromaSiting>(4)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
-grep -q 'static_cast<ChromaSiting>(5)' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "AIDL v4 ChromaSiting compatibility patch missing"
 
 # 3.3. Handle Qualcomm's P010_UBWC metadata representation.
 # HIDL Mapper4 reports HAL 0x124 as DRM_FORMAT_NV12 + QCOM_COMPRESSED|DX.
@@ -187,8 +188,7 @@ new = """case DRM_FORMAT_NV12:
        * QCOM_TIGHT is TP10's distinct 3x10-bit packing, not P010.
        */
       if ((info.modifier & DRM_FORMAT_MOD_QCOM_TIGHT) != DRM_FORMAT_MOD_QCOM_TIGHT &&
-          (desc.format == 0x124 ||
-           (info.modifier & DRM_FORMAT_MOD_QCOM_DX) == DRM_FORMAT_MOD_QCOM_DX)) {
+          desc.format == 0x124) {
          external_format = VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
          if (desc.format == 0x124)
             mesa_logi("QCOM P010_UBWC HAL 0x124 mapped to Vulkan P010");
@@ -432,165 +432,6 @@ s = s.replace(old, new, 1)
 p.write_text(s, encoding="utf-8")
 print("QCOM_P010_UBWC_FDL_LAYOUT=PASS")
 PY
-# 3.38. Instrument Mapper4 metadata reads without changing their return behavior.
-python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-s = p.read_text(encoding="utf-8")
-if '#include "util/log.h"' not in s:
-    first = s.find("\n")
-    if first < 0:
-        raise SystemExit("Mapper4 source has no include section")
-    s = s[:first+1] + '#include "util/log.h"\n' + s[first+1:]
-
-def once(old, new, label):
-    global s
-    n = s.count(old)
-    if label == "Mapper4 entry diagnostic" and n == 2:
-        # The same null-check pair appears in basic-info and color-info.
-        # The first occurrence is inside mapper4_get_buffer_basic_info().
-        s = s.replace(old, new, 1)
-        return
-    if label == "Modifier get diagnostic" and n == 3:
-        # Three metadata lookups use this same error guard. The second is
-        # PixelFormatModifier, following the FourCC lookup in basic-info.
-        parts = s.split(old)
-        s = parts[0] + old + parts[1] + new + old.join(parts[2:])
-        return
-    if n != 1:
-        raise SystemExit(f"{label}: expected one anchor, got {n}")
-    s = s.replace(old, new, 1)
-
-once(
-'''   if (error != Error::NONE)
-      return std::nullopt;
-
-   std::vector<PlaneLayout> plane_layouts;''',
-'''   if (error != Error::NONE) {
-      mesa_loge("K60_M4_FAIL stage=PlaneLayouts_get error=%d", static_cast<int>(error));
-      return std::nullopt;
-   }
-
-   std::vector<PlaneLayout> plane_layouts;''',
-"PlaneLayouts get diagnostic")
-once(
-'''   if (status != android::OK)
-      return std::nullopt;
-
-   return plane_layouts;''',
-'''   if (status != android::OK) {
-      mesa_loge("K60_M4_FAIL stage=PlaneLayouts_decode status=%d bytes=%zu",
-                static_cast<int>(status), encoded_layouts.size());
-      return std::nullopt;
-   }
-
-   mesa_loge("K60_M4_OK stage=PlaneLayouts count=%zu", plane_layouts.size());
-   return plane_layouts;''',
-"PlaneLayouts decode diagnostic")
-once(
-'''   if (gr4->mapper == nullptr)
-      return -EINVAL;
-
-   if (!hnd->handle)
-      return -EINVAL;''',
-'''   if (gr4->mapper == nullptr) {
-      mesa_loge("K60_M4_FAIL stage=mapper_null");
-      return -EINVAL;
-   }
-
-   if (!hnd->handle) {
-      mesa_loge("K60_M4_FAIL stage=native_handle_null");
-      return -EINVAL;
-   }
-
-   mesa_loge("K60_M4_BEGIN hal_format=0x%x numFds=%d numInts=%d handle_version=%d",
-             hnd->hal_format, hnd->handle->numFds, hnd->handle->numInts,
-             hnd->handle->version);''',
-"Mapper4 entry diagnostic")
-once(
-'''   if (err != Error::NONE)
-      return -EINVAL;
-
-   uint32_t drm_fourcc;''',
-'''   if (err != Error::NONE) {
-      mesa_loge("K60_M4_FAIL stage=FourCC_get error=%d", static_cast<int>(err));
-      return -EINVAL;
-   }
-
-   uint32_t drm_fourcc;''',
-"FourCC get diagnostic")
-once(
-'''   if (status != android::OK)
-      return -EINVAL;
-
-   uint64_t drm_modifier;''',
-'''   if (status != android::OK) {
-      mesa_loge("K60_M4_FAIL stage=FourCC_decode status=%d bytes=%zu",
-                static_cast<int>(status), encoded_format.size());
-      return -EINVAL;
-   }
-
-   uint64_t drm_modifier;''',
-"FourCC decode diagnostic")
-once(
-'''   if (err != Error::NONE)
-      return -EINVAL;''',
-'''   if (err != Error::NONE) {
-      mesa_loge("K60_M4_FAIL stage=Modifier_get error=%d", static_cast<int>(err));
-      return -EINVAL;
-   }''',
-"Modifier get diagnostic")
-once(
-'''   if (status != android::OK)
-      return -EINVAL;
-
-   out->drm_fourcc = drm_fourcc;
-   out->modifier = drm_modifier;''',
-'''   if (status != android::OK) {
-      mesa_loge("K60_M4_FAIL stage=Modifier_decode status=%d bytes=%zu",
-                static_cast<int>(status), encoded_modifier.size());
-      return -EINVAL;
-   }
-
-   out->drm_fourcc = drm_fourcc;
-   out->modifier = drm_modifier;
-   mesa_loge("K60_M4_OK stage=FourCC_Modifier fourcc=0x%08x modifier=0x%016llx",
-             drm_fourcc, static_cast<unsigned long long>(drm_modifier));''',
-"Modifier decode diagnostic")
-once(
-'''   if (!layouts_opt)
-      return -EINVAL;
-
-   std::vector<PlaneLayout> &layouts = *layouts_opt;''',
-'''   if (!layouts_opt) {
-      mesa_loge("K60_M4_FAIL stage=PlaneLayouts");
-      return -EINVAL;
-   }
-
-   std::vector<PlaneLayout> &layouts = *layouts_opt;''',
-"PlaneLayouts optional diagnostic")
-once(
-'''      if (fd_index >= hnd->handle->numFds)
-         return -EINVAL;
-
-      out->fds[i] = hnd->handle->data[fd_index];''',
-'''      if (fd_index >= hnd->handle->numFds) {
-         mesa_loge("K60_M4_FAIL stage=plane_fd_index plane=%u fd_index=%d numFds=%d offset=%lld",
-                   i, fd_index, hnd->handle->numFds,
-                   static_cast<long long>(out->offsets[i]));
-         return -EINVAL;
-      }
-
-      out->fds[i] = hnd->handle->data[fd_index];
-      mesa_loge("K60_M4_PLANE index=%u offset=%lld stride=%lld fd_index=%d fd=%d",
-                i, static_cast<long long>(out->offsets[i]),
-                static_cast<long long>(out->strides[i]), fd_index, out->fds[i]);''',
-"Plane FD diagnostic")
-p.write_text(s, encoding="utf-8")
-print("MAPPER4_STAGE_DIAGNOSTICS=PASS")
-PY
-
-
 # Verify all pieces of the special-case path are present.
 grep -q 'qcom_p010_ubwc' "$MESA/src/vulkan/runtime/vk_android.c" || die "QCOM 4-plane layout exception missing"
 grep -q 'TU_MAX_DRM_FORMAT_MODIFIER_PLANES 4' "$MESA/src/freedreno/vulkan/tu_image.h" || die "AHB four-plane scratch capacity missing"
