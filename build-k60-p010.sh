@@ -460,9 +460,9 @@ if s.index(mapper4) >= s.index(qcom):
 if "K60_GRALLOC_SELECTED" in s:
     raise SystemExit("K60 gralloc runtime diagnostic already exists")
 
-anchor = "if (u_gralloc_cache[type].u_gralloc) {"
+anchor = "if (u_gralloc_cache[type].u_gralloc != NULL) {"
 if s.count(anchor) != 1:
-    raise SystemExit("Could not uniquely locate Gralloc provider success branch")
+    raise SystemExit("Could not uniquely locate actual Gralloc provider success branch")
 s = s.replace(
     anchor,
     anchor + chr(10) + '      mesa_logw("K60_GRALLOC_SELECTED requested=%u selected=%u", (unsigned)type, (unsigned)u_grallocs[i].type);',
