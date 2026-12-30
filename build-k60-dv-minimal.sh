@@ -281,6 +281,7 @@ NDK_SYSROOT="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
 # Minimal baseline build: do not add VNDK Mapper4 libraries or alter libc++ ABI.
 MAPPER_PCDIR="$WORK/minimal-pkgconfig"
 mkdir -p "$MAPPER_PCDIR"
+export PKG_CONFIG_PATH="$MAPPER_PCDIR${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 ZLIB_LIB="$(find -L "$NDK_SYSROOT/usr/lib/aarch64-linux-android" -name libz.so -print 2>/dev/null | sort -V | tail -n 1)"
 [[ -n "$ZLIB_LIB" && -s "$ZLIB_LIB" ]] || die "NDK ARM64 libz.so missing"
 ZLIB_LIB="$(readlink -f "$ZLIB_LIB")"
