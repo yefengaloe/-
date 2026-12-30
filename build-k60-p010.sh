@@ -455,7 +455,7 @@ def once(old, new, label):
         # Three metadata lookups use this same error guard. The second is
         # PixelFormatModifier, following the FourCC lookup in basic-info.
         parts = s.split(old)
-        s = parts[0] + new + old + parts[2] + old.join(parts[3:])
+        s = parts[0] + old + parts[1] + new + old.join(parts[2:])
         return
     if n != 1:
         raise SystemExit(f"{label}: expected one anchor, got {n}")
