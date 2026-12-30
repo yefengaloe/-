@@ -443,20 +443,31 @@ echo "PATCH_VALIDATION=PASS"
 git -C "$MESA" diff --stat
 git -C "$MESA" diff --name-only
 
-# 3.55. Preserve Mesa's upstream Android Gralloc provider order.
-# Mapper4 stays ahead of the legacy QCOM perform() provider when available.
-# The P010-specific FD0 handling lives in u_gralloc_imapper4_api.cpp, so it
-# does not require replacing the global provider or wrapping QCOM Gralloc.
+# 3.55. A/B regression isolation: prefer Qualcomm's original Gralloc provider.
+# Mesa caches one AUTO provider globally. Put QCOM ahead of Mapper4 so normal
+# Android UI buffers use the same legacy path as the original working driver.
+# Mapper4 remains compiled as a fallback only if QCOM provider initialization
+# fails; runtime logs must confirm the provider actually selected on-device.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" <<'PY'
-import pathlib, sys
-s = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8")
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
 mapper4 = "{.type = U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create}"
 qcom = "{.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create}"
 if s.count(mapper4) != 1 or s.count(qcom) != 1:
     raise SystemExit("Unexpected upstream u_gralloc provider table")
-if s.index(mapper4) >= s.index(qcom):
-    raise SystemExit("Mapper4 is not ahead of legacy QCOM Gralloc")
-print("MAPPER4_UPSTREAM_PROVIDER_PRIORITY=PASS")
+pattern = re.compile(
+    r"(?m)^(\\s*\\{\\.type = U_GRALLOC_TYPE_GRALLOC4,.*\\n)"
+    r"(\\s*\\{\\.type = U_GRALLOC_TYPE_LIBDRM,.*\\n)"
+    r"(\\s*\\{\\.type = U_GRALLOC_TYPE_QCOM,.*\\n)"
+)
+s, n = pattern.subn(lambda m: m.group(3) + m.group(1) + m.group(2), s, count=1)
+if n != 1:
+    raise SystemExit(f"Could not reorder QCOM/Mapper4 providers: {n}")
+if s.index(qcom) >= s.index(mapper4):
+    raise SystemExit("QCOM provider did not move ahead of Mapper4")
+p.write_text(s, encoding="utf-8")
+print("QCOM_PROVIDER_PRIORITY=AHEAD_OF_MAPPER4")
 PY
 
 # 3.5. Prepare Android 15 VNDK headers/libraries for real IMapper4.
@@ -750,7 +761,7 @@ Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
 ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
-Gralloc target: Android 15 VNDK v34 IMapper4/Gralloc4 metadata provider; platform C++ ABI std::__1; platform libc++.so.
+Gralloc A/B: Qualcomm legacy Gralloc provider ordered before IMapper4; Mapper4 is fallback only; platform C++ ABI std::__1; platform libc++.so.
 Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
