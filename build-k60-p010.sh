@@ -443,11 +443,10 @@ echo "PATCH_VALIDATION=PASS"
 git -C "$MESA" diff --stat
 git -C "$MESA" diff --name-only
 
-# 3.55. A/B regression isolation: prefer Qualcomm's original Gralloc provider.
-# Mesa caches one AUTO provider globally. Put QCOM ahead of Mapper4 so normal
-# Android UI buffers use the same legacy path as the original working driver.
-# Mapper4 remains compiled as a fallback only if QCOM provider initialization
-# fails; runtime logs must confirm the provider actually selected on-device.
+# 3.55. Keep Mesa's upstream AUTO provider priority unchanged.
+# The provider instance is cached globally, so a QCOM-first override would
+# redirect ordinary UI AHardwareBuffers as well as P010 video buffers.
+# Preserve Mapper4 ahead of QCOM and log the provider actually selected once.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
@@ -456,21 +455,25 @@ mapper4 = "{.type = U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_cre
 qcom = "{.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create}"
 if s.count(mapper4) != 1 or s.count(qcom) != 1:
     raise SystemExit("Unexpected upstream u_gralloc provider table")
-lines = s.splitlines(keepends=True)
-mapper4_i = [i for i, line in enumerate(lines) if mapper4 in line]
-qcom_i = [i for i, line in enumerate(lines) if qcom in line]
-if len(mapper4_i) != 1 or len(qcom_i) != 1:
-    raise SystemExit("Could not uniquely locate Mapper4/QCOM provider entries")
-qcom_line = lines.pop(qcom_i[0])
-mapper4_i = [i for i, line in enumerate(lines) if mapper4 in line]
-lines.insert(mapper4_i[0], qcom_line)
-s = "".join(lines)
-if s.index(qcom) >= s.index(mapper4):
-    raise SystemExit("QCOM provider did not move ahead of Mapper4")
+mapper4_i = s.index(mapper4)
+qcom_i = s.index(qcom)
+if mapper4_i >= qcom_i:
+    raise SystemExit("Upstream Mapper4-before-QCOM order is not present; refusing to reorder providers")
+
+if "K60_GRALLOC_SELECTED" in s:
+    raise SystemExit("K60 gralloc runtime diagnostic already exists")
+pattern = r"(u_gralloc_cache\\[type\\]\\.u_gralloc->type\\s*=\\s*u_grallocs\\[i\\]\\.type;\\s*u_gralloc_cache\\[type\\]\\.refcount\\s*=\\s*1;)"
+s, count = re.subn(
+    pattern,
+    r'\\1\\n      mesa_logw("K60_GRALLOC_SELECTED requested=%u selected=%u", (unsigned)type, (unsigned)u_grallocs[i].type);',
+    s,
+    count=1,
+)
+if count != 1:
+    raise SystemExit("Could not place the one-time runtime Gralloc provider diagnostic")
 p.write_text(s, encoding="utf-8")
-print("QCOM_PROVIDER_PRIORITY=AHEAD_OF_MAPPER4")
-print("QCOM_PROVIDER_PRIORITY_PATCH_REV=3")
-print("QCOM_PROVIDER_PRIORITY_PATCH_REV=2")
+print("QCOM_PROVIDER_PRIORITY=UPSTREAM_MAPPER4_FIRST")
+print("K60_GRALLOC_RUNTIME_DIAGNOSTIC=PASS")
 PY
 
 # 3.5. Prepare Android 15 VNDK headers/libraries for real IMapper4.
@@ -764,7 +767,7 @@ Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
 ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
-Gralloc A/B: Qualcomm legacy Gralloc provider ordered before IMapper4; Mapper4 is fallback only; platform C++ ABI std::__1; platform libc++.so.
+Gralloc: Mesa upstream AUTO provider order preserved (CrOS, IMapper4, libdrm, QCOM, fallback); one-time K60_GRALLOC_SELECTED runtime diagnostic added; platform C++ ABI std::__1; platform libc++.so.
 Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
