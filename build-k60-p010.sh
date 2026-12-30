@@ -468,7 +468,7 @@ if s.count(anchor) != 1:
     raise SystemExit("Could not uniquely locate the Gralloc provider success path")
 s = s.replace(
     anchor,
-    anchor + '\\n      mesa_logw("K60_GRALLOC_SELECTED requested=%u selected=%u", (unsigned)type, (unsigned)u_grallocs[i].type);',
+    anchor + chr(10) + '      mesa_logw("K60_GRALLOC_SELECTED requested=%u selected=%u", (unsigned)type, (unsigned)u_grallocs[i].type);',
     1,
 )
 
