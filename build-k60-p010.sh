@@ -877,7 +877,7 @@ Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
 ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
-Gralloc: Mesa upstream AUTO provider order preserved (CrOS, IMapper4, libdrm, QCOM, fallback); one-time K60_GRALLOC_SELECTED runtime diagnostic added; platform C++ ABI std::__1; platform libc++.so.
+Gralloc: format-aware AUTO dispatcher; HAL 0x124 uses IMapper4 metadata, all other HAL formats use Qualcomm Gralloc; upstream provider fallback order retained; platform C++ ABI std::__1; platform libc++.so.
 Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
