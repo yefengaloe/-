@@ -456,14 +456,15 @@ mapper4 = "{.type = U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_cre
 qcom = "{.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create}"
 if s.count(mapper4) != 1 or s.count(qcom) != 1:
     raise SystemExit("Unexpected upstream u_gralloc provider table")
-pattern = re.compile(
-    r"(?m)^(\s*\{\.type = U_GRALLOC_TYPE_GRALLOC4,.*\n)"
-    r"(\s*\{\.type = U_GRALLOC_TYPE_LIBDRM,.*\n)"
-    r"(\s*\{\.type = U_GRALLOC_TYPE_QCOM,.*\n)"
-)
-s, n = pattern.subn(lambda m: m.group(3) + m.group(1) + m.group(2), s, count=1)
-if n != 1:
-    raise SystemExit(f"Could not reorder QCOM/Mapper4 providers: {n}")
+lines = s.splitlines(keepends=True)
+mapper4_i = [i for i, line in enumerate(lines) if mapper4 in line]
+qcom_i = [i for i, line in enumerate(lines) if qcom in line]
+if len(mapper4_i) != 1 or len(qcom_i) != 1:
+    raise SystemExit("Could not uniquely locate Mapper4/QCOM provider entries")
+qcom_line = lines.pop(qcom_i[0])
+mapper4_i = [i for i, line in enumerate(lines) if mapper4 in line]
+lines.insert(mapper4_i[0], qcom_line)
+s = "".join(lines)
 if s.index(qcom) >= s.index(mapper4):
     raise SystemExit("QCOM provider did not move ahead of Mapper4")
 p.write_text(s, encoding="utf-8")
