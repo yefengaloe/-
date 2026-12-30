@@ -473,6 +473,134 @@ print("QCOM_PROVIDER_PRIORITY=UPSTREAM_MAPPER4_FIRST")
 print("K60_GRALLOC_RUNTIME_DIAGNOSTIC=PASS")
 PY
 
+# 3.56. Use a format-aware AUTO dispatcher instead of making Mapper4 the
+# global provider. The Qualcomm provider remains responsible for ordinary
+# buffers; only HAL 0x124 P010_UBWC is queried through Mapper4.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+if "struct k60_hybrid_gralloc" in s:
+    raise SystemExit("K60 hybrid Gralloc patch already present")
+include_anchor = '#include "u_gralloc_internal.h"'
+if s.count(include_anchor) != 1:
+    raise SystemExit("u_gralloc include anchor mismatch")
+s = s.replace(include_anchor, include_anchor + '\n#include "util/u_memory.h"', 1)
+table_anchor = 'static simple_mtx_t u_gralloc_mutex = SIMPLE_MTX_INITIALIZER;'
+if s.count(table_anchor) != 1:
+    raise SystemExit("u_gralloc mutex anchor mismatch")
+hybrid = r"""
+#ifdef USE_IMAPPER4_METADATA_API
+struct k60_hybrid_gralloc {
+   struct u_gralloc base;
+   struct u_gralloc *qcom;
+   struct u_gralloc *mapper4;
+};
+
+static struct u_gralloc *
+k60_select_gralloc(struct k60_hybrid_gralloc *gr,
+                   struct u_gralloc_buffer_handle *hnd)
+{
+   return hnd->hal_format == 0x124 ? gr->mapper4 : gr->qcom;
+}
+
+static int
+k60_hybrid_get_buffer_basic_info(struct u_gralloc *base,
+                                 struct u_gralloc_buffer_handle *hnd,
+                                 struct u_gralloc_buffer_basic_info *out)
+{
+   struct k60_hybrid_gralloc *gr = (struct k60_hybrid_gralloc *)base;
+   struct u_gralloc *selected = k60_select_gralloc(gr, hnd);
+   return selected->ops.get_buffer_basic_info(selected, hnd, out);
+}
+
+static int
+k60_hybrid_get_buffer_color_info(struct u_gralloc *base,
+                                 struct u_gralloc_buffer_handle *hnd,
+                                 struct u_gralloc_buffer_color_info *out)
+{
+   struct k60_hybrid_gralloc *gr = (struct k60_hybrid_gralloc *)base;
+   struct u_gralloc *selected = k60_select_gralloc(gr, hnd);
+
+   if (selected->ops.get_buffer_color_info)
+      return selected->ops.get_buffer_color_info(selected, hnd, out);
+
+   *out = (struct u_gralloc_buffer_color_info) {
+      .yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601,
+      .sample_range = __DRI_YUV_NARROW_RANGE,
+      .horizontal_siting = __DRI_YUV_CHROMA_SITING_0_5,
+      .vertical_siting = __DRI_YUV_CHROMA_SITING_0_5,
+   };
+   return 0;
+}
+
+static int
+k60_hybrid_destroy(struct u_gralloc *base)
+{
+   struct k60_hybrid_gralloc *gr = (struct k60_hybrid_gralloc *)base;
+   if (gr->mapper4)
+      gr->mapper4->ops.destroy(gr->mapper4);
+   if (gr->qcom)
+      gr->qcom->ops.destroy(gr->qcom);
+   FREE(gr);
+   return 0;
+}
+
+static struct u_gralloc *
+k60_hybrid_create(void)
+{
+   struct k60_hybrid_gralloc *gr = CALLOC_STRUCT(k60_hybrid_gralloc);
+   if (!gr)
+      return NULL;
+
+   gr->mapper4 = u_gralloc_imapper_api_create();
+   gr->qcom = u_gralloc_qcom_create();
+   if (!gr->mapper4 || !gr->qcom)
+      goto fail;
+
+   gr->base.ops.get_buffer_basic_info = k60_hybrid_get_buffer_basic_info;
+   gr->base.ops.get_buffer_color_info = k60_hybrid_get_buffer_color_info;
+   gr->base.ops.destroy = k60_hybrid_destroy;
+   mesa_logi("Using K60 format-aware Gralloc dispatcher");
+   return &gr->base;
+
+fail:
+   if (gr->mapper4)
+      gr->mapper4->ops.destroy(gr->mapper4);
+   if (gr->qcom)
+      gr->qcom->ops.destroy(gr->qcom);
+   FREE(gr);
+   return NULL;
+}
+#endif
+"""
+s = s.replace(table_anchor, hybrid + '\n' + table_anchor, 1)
+table = 'static const struct u_grallocs {'
+if s.count(table) != 1:
+    raise SystemExit("u_gralloc provider table anchor mismatch")
+table_entry = """static const struct u_grallocs {
+   enum u_gralloc_type type;
+   struct u_gralloc *(*create)();
+} u_grallocs[] = {
+#ifdef USE_IMAPPER4_METADATA_API
+   {.type = U_GRALLOC_TYPE_AUTO, .create = k60_hybrid_create},
+#endif"""
+if s.count(table) != 1:
+    raise SystemExit("provider table declaration mismatch")
+s = s.replace(table, table_entry, 1)
+if "k60_hybrid_create" not in s or "hnd->hal_format == 0x124 ? gr->mapper4 : gr->qcom" not in s:
+    raise SystemExit("Hybrid Gralloc patch validation failed")
+p.write_text(s, encoding="utf-8")
+print("K60_FORMAT_AWARE_GRALLOC_DISPATCH=PASS")
+PY
+
+# Verify the dispatcher selects the provider by HAL format and leaves the
+# ordinary AUTO provider fallback order intact.
+grep -q 'U_GRALLOC_TYPE_AUTO, .create = k60_hybrid_create' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "K60 hybrid AUTO provider missing"
+grep -q 'hnd->hal_format == 0x124 ? gr->mapper4 : gr->qcom' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "K60 per-buffer provider routing missing"
+git -C "$MESA" diff --check
+echo "K60_HYBRID_GRALLOC_PATCH=PASS"
+
 # 3.5. Prepare Android 15 VNDK headers/libraries for real IMapper4.
 # Keep android-stub=true for the legacy Android helpers, but explicitly expose
 # the Mapper4 dependency so Mesa can compile u_gralloc_imapper4_api.cpp.
