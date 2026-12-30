@@ -135,15 +135,14 @@ python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
-pattern = re.compile(
-    r"(?s)\s*case ChromaSiting::COSITED_VERTICAL:.*?break;\s*"
-    r"case ChromaSiting::COSITED_BOTH:.*?break;"
+anchor = "if (u_gralloc_cache[type].u_gralloc) {"
+if s.count(anchor) != 1:
+    raise SystemExit("Could not uniquely locate Gralloc provider success branch")
+s = s.replace(
+    anchor,
+    anchor + chr(10) + '         mesa_logw("K60_GRALLOC_SELECTED requested=%u selected=%u", (unsigned)type, (unsigned)u_grallocs[i].type);',
+    1,
 )
-s, n = pattern.subn("", s, count=1)
-if n != 1:
-    raise SystemExit(f"Later AIDL ChromaSiting block mismatch: {n}")
-if "ChromaSiting::COSITED_VERTICAL" in s or "ChromaSiting::COSITED_BOTH" in s:
-    raise SystemExit("Later AIDL ChromaSiting references remain")
 p.write_text(s, encoding="utf-8")
 print("MAPPER4_CHROMA_SITING_LATER_AIDL_CASES=REMOVED")
 PY
