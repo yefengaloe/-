@@ -448,9 +448,14 @@ def once(old, new, label):
     n = s.count(old)
     if label == "Mapper4 entry diagnostic" and n == 2:
         # The same null-check pair appears in basic-info and color-info.
-        # The first occurrence is inside mapper4_get_buffer_basic_info(),
-        # which is the path that emits the failing basic-info diagnostic.
+        # The first occurrence is inside mapper4_get_buffer_basic_info().
         s = s.replace(old, new, 1)
+        return
+    if label == "Modifier get diagnostic" and n == 3:
+        # Three metadata lookups use this same error guard. The second is
+        # PixelFormatModifier, following the FourCC lookup in basic-info.
+        parts = s.split(old)
+        s = parts[0] + new + old + parts[2] + old.join(parts[3:])
         return
     if n != 1:
         raise SystemExit(f"{label}: expected one anchor, got {n}")
