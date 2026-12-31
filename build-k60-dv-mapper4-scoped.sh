@@ -829,7 +829,7 @@ NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled.
 Scoped routing: only HAL 0x124 selects Mapper4; all other HAL formats select the legacy QCOM provider. No AHB FDL layout remap or Vulkan image import changes are applied.
 
-QCOM HAL 0x124 uses the legacy Gralloc P010 path with an explicit FD0-only guard for its two logical planes; FD1 remains private metadata. No four-plane Mapper4 remapping or FDL offset rewrite is applied.
+HAL 0x124 Mapper4 returns four DRM modifier planes; all four are explicitly assigned to native_handle FD0, while FD1 remains the private Qualcomm metadata sidecar. The generic offset==0 FD-switch heuristic remains unchanged for every other HAL format. No FDL offset rewrite or Vulkan image import change is applied. The legacy QCOM fallback also retains its two-logical-plane FD0 guard.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
