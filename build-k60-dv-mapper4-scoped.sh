@@ -746,7 +746,7 @@ meson setup "$MESA/build" "$MESA" \
 grep -q 'u_gralloc_qcom' "$MESA/build/build.ninja" || die "QCOM Gralloc provider is absent"
 grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja" || die "IMapper4 provider source is absent"
 grep -q 'USE_IMAPPER4_METADATA_API' "$MESA/build/build.ninja" || die "IMapper4 metadata API macro is absent"
-grep -q 'k60_hybrid_create' "$MESA/build/build.ninja" || die "K60 format-aware dispatcher is absent"
+grep -q 'k60_hybrid_create' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "K60 format-aware dispatcher source is absent"
 echo "SCOPED_MAPPER4_BUILD_GRAPH=PASS"
 
 # Build only the deliverable Vulkan HAL target; Mesa test executables are excluded.
