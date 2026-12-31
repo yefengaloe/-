@@ -269,13 +269,10 @@ repls = [
                 desc.stride, desc.usage);
 
    /* Verify description. */"""),
-("""   if (!gpu_usage)
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;""",
-"""   if (!gpu_usage) {
-      if (k60_diag)
-         mesa_loge("K60_DV_AHB_DIAG_V2 stage=GPU_USAGE result=FAIL usage=0x%" PRIx64, desc.usage);
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-   }"""),
+("""   if (!gpu_usage)""",
+"""   if (k60_diag && !gpu_usage)
+      mesa_loge("K60_DV_AHB_DIAG_V2 stage=GPU_USAGE result=FAIL usage=0x%" PRIx64, desc.usage);
+   if (!gpu_usage)"""),
 ("""   if (desc.layers > 1)
       return VK_ERROR_INVALID_EXTERNAL_HANDLE_KHR;""",
 """   if (desc.layers > 1) {
