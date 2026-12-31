@@ -300,6 +300,34 @@ p.write_text(s, encoding="utf-8")
 print("MAPPER4_CHROMA_SITING_LATER_AIDL_CASES=REMOVED")
 PY
 
+# Qualcomm HAL 0x124 P010_UBWC on mondrian reports four Mapper4 DRM
+# modifier planes, but all four belong to native_handle FD0. FD1 is a private
+# Qualcomm metadata sidecar. Mesa's generic offset==0 heuristic would wrongly
+# move planes 2/3 to FD1, so bypass that heuristic for HAL 0x124 only.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PYFD'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old_count = "   out->num_planes = layouts.size();"
+new_count = """   out->num_planes = layouts.size();
+
+   if (hnd->hal_format == 0x124 &&
+       (layouts.size() != 4 || hnd->handle->numFds < 1))
+      return -EINVAL;"""
+if s.count(old_count) != 1:
+    raise SystemExit("Mapper4 plane-count anchor mismatch")
+s = s.replace(old_count, new_count, 1)
+old_fd = "      if (out->offsets[i] == 0 && i > 0)"
+new_fd = "      if (hnd->hal_format != 0x124 && out->offsets[i] == 0 && i > 0)"
+if s.count(old_fd) != 1:
+    raise SystemExit("Mapper4 FD-index heuristic anchor mismatch")
+s = s.replace(old_fd, new_fd, 1)
+if "hnd->hal_format == 0x124 &&" not in s or "hnd->hal_format != 0x124 && out->offsets[i] == 0" not in s:
+    raise SystemExit("HAL 0x124 FD0-only Mapper4 guard validation failed")
+p.write_text(s, encoding="utf-8")
+print("MAPPER4_HAL0124_FD0_ONLY=PASS")
+PY
+
 
 # 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
 PATCH="$WORK/mesa-mr-45721.patch"
