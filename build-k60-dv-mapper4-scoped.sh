@@ -289,9 +289,8 @@ print("K60_LAZY_MAPPER4_DISPATCH=PASS")
 print("K60_GLOBAL_MAPPER4_FALLBACK_DISABLED=PASS")
 PY
 
-# Verify Mapper4 is compiled for direct lazy use but is absent from the
-# global AUTO provider list. QCOM remains the sole ordinary-buffer provider.
-grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja" || die "IMapper4 implementation source is absent"
+# Source-level checks can run before Meson configuration. The build graph
+# checks for IMapper4 are intentionally performed after meson setup below.
 grep -q 'k60_get_mapper4' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "Lazy Mapper4 initializer is absent"
 grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x124 selector is absent"
 if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c"; then
@@ -299,7 +298,7 @@ if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$M
 fi
 grep -q 'U_GRALLOC_TYPE_AUTO, .create = k60_hybrid_create' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "K60 AUTO dispatcher is absent"
 git -C "$MESA" diff --check
-echo "SCOPED_LAZY_MAPPER4_DISPATCH=PASS"
+echo "SCOPED_LAZY_MAPPER4_SOURCE=PASS"
 
 
 # 3.4. Do not reinterpret later AIDL ChromaSiting values in the Android 15
