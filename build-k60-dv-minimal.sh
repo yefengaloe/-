@@ -333,10 +333,16 @@ repls = [
    if (handle && handle->numFds > 0) {
       AHardwareBuffer_Desc diag_desc;
       AHardwareBuffer_describe(buffer, &diag_desc);
-      if (diag_desc.format == 0x124)
-         mesa_loge("K60_DV_AHB_DIAG_V2 stage=FD_PROPERTIES ret=%d fd0=%d numFds=%d allocationSize=%" PRIu64 " memoryTypeBits=0x%x",
-                   result, handle->data[0], handle->numFds,
-                   pProperties->allocationSize, fd_props.memoryTypeBits);
+      if (diag_desc.format == 0x124) {
+         if (result == VK_SUCCESS) {
+            mesa_loge("K60_DV_AHB_DIAG_V2 stage=FD_PROPERTIES ret=%d fd0=%d numFds=%d allocationSize=%" PRIu64 " memoryTypeBits=0x%x",
+                      result, handle->data[0], handle->numFds,
+                      pProperties->allocationSize, fd_props.memoryTypeBits);
+         } else {
+            mesa_loge("K60_DV_AHB_DIAG_V2 stage=FD_PROPERTIES ret=%d fd0=%d numFds=%d",
+                      result, handle->data[0], handle->numFds);
+         }
+      }
    }
    if (result != VK_SUCCESS)
       return result;""")
