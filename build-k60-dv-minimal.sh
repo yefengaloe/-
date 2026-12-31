@@ -292,7 +292,7 @@ repls = [
                                                    &info);
    if (k60_diag) {
       if (basic_ret == 0)
-         mesa_loge("K60_DV_AHB_DIAG_V2 stage=BASIC_INFO ret=0 fourcc=0x%x modifier=0x%" PRIx64 " planes=%u offsets=%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 " strides=%u,%u,%u,%u",
+         mesa_loge("K60_DV_AHB_DIAG_V2 stage=BASIC_INFO ret=0 fourcc=0x%x modifier=0x%" PRIx64 " planes=%d offsets=%d,%d,%d,%d strides=%d,%d,%d,%d",
                    info.drm_fourcc, info.modifier, info.num_planes,
                    info.offsets[0], info.offsets[1], info.offsets[2], info.offsets[3],
                    info.strides[0], info.strides[1], info.strides[2], info.strides[3]);
