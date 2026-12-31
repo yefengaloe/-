@@ -66,7 +66,7 @@ jobs:
                   assert launch.encode() not in zout.read("boot-completed.sh")
                   assert b"rec_fix.sh" not in zout.read("boot-completed.sh")
                   assert b"warm.dex" not in zout.read("customize.sh")
-                  assert b"禁用延迟驱动切换" in zout.read("README_v6.3_CN.txt")
+                  assert "禁用延迟驱动切换".encode() in zout.read("README_v6.3_CN.txt")
                   for n in out_names:
                       if n.endswith((".sh", ".prop", ".rc")):
                           data = zout.read(n)
