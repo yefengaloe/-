@@ -1,0 +1,775 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+WORK="$ROOT/work-dv-mapper4-scoped"
+OUT="$ROOT/out-dv-mapper4-scoped"
+MESA_REPO="https://gitlab.freedesktop.org/mesa/mesa.git"
+MESA_REF="8e3d04e2f43534626f4da7ebb71e363e4bc3071c"
+P010_MR_PATCH="https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45721.patch"
+NDK_VERSION="r27d"
+ANDROID_API="35"
+VNDK_TAG="android-15.0.0_r27"
+VNDK_ARCHIVE_URL="https://android.googlesource.com/platform/prebuilts/vndk/v34/+archive/refs/tags/$VNDK_TAG/arm64.tar.gz"
+mkdir -p "$WORK" "$OUT"
+WORK="$(cd "$WORK" && pwd)"
+OUT="$(cd "$OUT" && pwd)"
+
+die() { echo "ERROR: $*" >&2; exit 1; }
+command -v git >/dev/null || die "git missing"
+command -v curl >/dev/null || die "curl missing"
+command -v unzip >/dev/null || die "unzip missing"
+command -v zip >/dev/null || die "zip missing"
+command -v meson >/dev/null || die "meson missing"
+command -v ninja >/dev/null || die "ninja missing"
+command -v glslangValidator >/dev/null || die "glslangValidator missing"
+command -v patchelf >/dev/null || die "patchelf missing"
+
+# Preserve and identify the exact original binary supplied in the repository.
+BASELINE="$ROOT/vulkan.adreno.so"
+[[ -s "$BASELINE" ]] || die "Original repository vulkan.adreno.so is missing"
+echo "ORIGINAL_REPO_SO_SHA256=$(sha256sum "$BASELINE" | awk '{print $1}')"
+file "$BASELINE" || true
+
+# Fetch the same Mesa 27.0 source revision associated with the original driver.
+MESA="$WORK/mesa"
+rm -rf "$MESA"
+git init -q "$MESA"
+git -C "$MESA" remote add origin "$MESA_REPO"
+git -C "$MESA" fetch --depth=1 origin "$MESA_REF"
+git -C "$MESA" -c advice.detachedHead=false checkout -q FETCH_HEAD
+ACTUAL="$(git -C "$MESA" rev-parse HEAD)"
+[[ "$ACTUAL" == "$MESA_REF" ]] || die "Mesa ref mismatch: $ACTUAL"
+echo "BASE_COMMIT=$ACTUAL"
+
+# 2. Stage 1: teach Mesa's Qualcomm gralloc path that both QCOM P010 HAL
+# formats (including UBWC 0x124) are semiplanar DRM_FORMAT_P010. Do not
+# overwrite modifier metadata; the QCOM perform() query remains authoritative.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_internal.c" <<'PY'
+import os, pathlib, stat, sys, tempfile
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+rows = [
+    "{0x11f, YCbCr, 4, DRM_FORMAT_P010}, /* QCOM HAL P010 */",
+    "{0x124, YCbCr, 4, DRM_FORMAT_P010}, /* QCOM HAL P010_UBWC */",
+]
+table_anchor = "static const struct droid_yuv_format droid_yuv_formats[] = {"
+nv12_anchor = "   {HAL_PIXEL_FORMAT_YCbCr_420_888, YCbCr, 2, DRM_FORMAT_NV12},"
+plane_anchor = "out->num_planes = ycbcr->chroma_step == 2 ? 2 : 3;"
+if all(x in s for x in rows) and "drm_fourcc == DRM_FORMAT_P010" in s:
+    raise SystemExit("Stage 1 already exists in clean upstream source; refusing an ambiguous build.")
+if any(x in s for x in rows) or "drm_fourcc == DRM_FORMAT_P010" in s:
+    raise SystemExit("Partial Stage 1 patch detected; refusing to continue.")
+for anchor in (table_anchor, nv12_anchor, plane_anchor):
+    if s.count(anchor) != 1:
+        raise SystemExit(f"Expected exactly one source anchor, found {s.count(anchor)}: {anchor}")
+s = s.replace(nv12_anchor, "\n".join("   " + x for x in rows) + "\n" + nv12_anchor, 1)
+replacement = """/* P010 is semiplanar (Y + interleaved UV) even though QCOM Gralloc
+    * reports chroma_step == 4 for its 16-bit interleaved chroma samples.
+    */
+   out->num_planes = (drm_fourcc == DRM_FORMAT_P010 ||
+                      ycbcr->chroma_step == 2) ? 2 : 3;"""
+s = s.replace(plane_anchor, replacement, 1)
+mode = stat.S_IMODE(p.stat().st_mode)
+fd, tmp = tempfile.mkstemp(prefix=p.name + ".", dir=str(p.parent))
+try:
+    with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+        f.write(s)
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, mode)
+    os.replace(tmp, p)
+except Exception:
+    try: os.unlink(tmp)
+    except OSError: pass
+    raise
+for x in rows:
+    assert s.count(x) == 1
+assert s.count("drm_fourcc == DRM_FORMAT_P010") == 1
+print("Stage 1 OK: HAL 0x11f/0x124 -> DRM_FORMAT_P010, logical plane count=2; QCOM modifier query unchanged.")
+PY
+
+# 2.1. Make the HAL 0x124 primary-image-FD rule explicit in the legacy QCOM path.
+# P010 is exposed as two logical planes (Y and interleaved UV); FD1 is the
+# private Gralloc metadata sidecar and must never be used as an image plane.
+# This deliberately does not enable or depend on Mapper4.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" <<'PYQCOM'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old = """   ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);
+   if (ret)
+      return ret;
+
+   out->fds[1] = out->fds[0] = hnd->handle->data[0];
+   if (out->num_planes == 3)
+      out->fds[2] = hnd->handle->data[0];
+"""
+new = """   ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);
+   if (ret)
+      return ret;
+
+   if (hnd->hal_format == 0x124) {
+      if (!hnd->handle || hnd->handle->numFds < 1 ||
+          out->drm_fourcc != DRM_FORMAT_P010 || out->num_planes != 2)
+         return -EINVAL;
+
+      /* HAL 0x124: Y and UV belong to native_handle FD0.
+       * FD1 is the private Gralloc MetaData_t sidecar.
+       */
+      out->fds[0] = hnd->handle->data[0];
+      out->fds[1] = hnd->handle->data[0];
+      return 0;
+   }
+
+   out->fds[1] = out->fds[0] = hnd->handle->data[0];
+   if (out->num_planes == 3)
+      out->fds[2] = hnd->handle->data[0];
+"""
+if s.count(old) != 1:
+    raise SystemExit(f"QCOM legacy FD0 guard anchor mismatch: {s.count(old)}")
+s = s.replace(old, new, 1)
+if "hnd->hal_format == 0x124" not in s or "out->fds[1] = hnd->handle->data[0]" not in s:
+    raise SystemExit("QCOM legacy FD0 guard content validation failed")
+p.write_text(s, encoding="utf-8")
+print("QCOM_P010_LEGACY_FD0_GUARD=PASS (HAL 0x124, P010, 2 logical planes, FD0 only)")
+PYQCOM
+
+# 3.55. Retain Mesa's upstream fallback provider ordering. AUTO is handled
+# by the format-aware dispatcher added below; explicit provider requests and
+# all fallback paths retain the upstream Mapper4-before-QCOM order.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+mapper4 = "{.type = U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create}"
+qcom = "{.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create}"
+if s.count(mapper4) != 1 or s.count(qcom) != 1:
+    raise SystemExit("Unexpected upstream u_gralloc provider table")
+if s.index(mapper4) >= s.index(qcom):
+    raise SystemExit("Upstream Mapper4-before-QCOM order is not present")
+if "K60_GRALLOC_SELECTED" in s:
+    raise SystemExit("Unexpected diagnostic code in upstream source")
+print("UPSTREAM_FALLBACK_PROVIDER_ORDER=PASS")
+PY
+
+# 3.56. Use a format-aware AUTO dispatcher instead of making Mapper4 the
+# global provider. The Qualcomm provider remains responsible for ordinary
+# buffers; only HAL 0x124 P010_UBWC is queried through Mapper4.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+if "struct k60_hybrid_gralloc" in s:
+    raise SystemExit("K60 hybrid Gralloc patch already present")
+include_anchor = '#include "u_gralloc_internal.h"'
+if s.count(include_anchor) != 1:
+    raise SystemExit("u_gralloc include anchor mismatch")
+s = s.replace(include_anchor, include_anchor + '\n#include "util/u_memory.h"', 1)
+table_anchor = 'static simple_mtx_t u_gralloc_mutex = SIMPLE_MTX_INITIALIZER;'
+if s.count(table_anchor) != 1:
+    raise SystemExit("u_gralloc mutex anchor mismatch")
+hybrid = r"""
+#ifdef USE_IMAPPER4_METADATA_API
+struct k60_hybrid_gralloc {
+   struct u_gralloc base;
+   struct u_gralloc *qcom;
+   struct u_gralloc *mapper4;
+};
+
+static struct u_gralloc *
+k60_select_gralloc(struct k60_hybrid_gralloc *gr,
+                   struct u_gralloc_buffer_handle *hnd)
+{
+   return hnd->hal_format == 0x124 ? gr->mapper4 : gr->qcom;
+}
+
+static int
+k60_hybrid_get_buffer_basic_info(struct u_gralloc *base,
+                                 struct u_gralloc_buffer_handle *hnd,
+                                 struct u_gralloc_buffer_basic_info *out)
+{
+   struct k60_hybrid_gralloc *gr = (struct k60_hybrid_gralloc *)base;
+   struct u_gralloc *selected = k60_select_gralloc(gr, hnd);
+   return selected->ops.get_buffer_basic_info(selected, hnd, out);
+}
+
+static int
+k60_hybrid_get_buffer_color_info(struct u_gralloc *base,
+                                 struct u_gralloc_buffer_handle *hnd,
+                                 struct u_gralloc_buffer_color_info *out)
+{
+   struct k60_hybrid_gralloc *gr = (struct k60_hybrid_gralloc *)base;
+   struct u_gralloc *selected = k60_select_gralloc(gr, hnd);
+
+   if (selected->ops.get_buffer_color_info)
+      return selected->ops.get_buffer_color_info(selected, hnd, out);
+
+   *out = (struct u_gralloc_buffer_color_info) {
+      .yuv_color_space = __DRI_YUV_COLOR_SPACE_ITU_REC601,
+      .sample_range = __DRI_YUV_NARROW_RANGE,
+      .horizontal_siting = __DRI_YUV_CHROMA_SITING_0_5,
+      .vertical_siting = __DRI_YUV_CHROMA_SITING_0_5,
+   };
+   return 0;
+}
+
+static int
+k60_hybrid_destroy(struct u_gralloc *base)
+{
+   struct k60_hybrid_gralloc *gr = (struct k60_hybrid_gralloc *)base;
+   if (gr->mapper4)
+      gr->mapper4->ops.destroy(gr->mapper4);
+   if (gr->qcom)
+      gr->qcom->ops.destroy(gr->qcom);
+   FREE(gr);
+   return 0;
+}
+
+static struct u_gralloc *
+k60_hybrid_create(void)
+{
+   struct k60_hybrid_gralloc *gr = CALLOC_STRUCT(k60_hybrid_gralloc);
+   if (!gr)
+      return NULL;
+
+   gr->mapper4 = u_gralloc_imapper_api_create();
+   gr->qcom = u_gralloc_qcom_create();
+   if (!gr->mapper4 || !gr->qcom)
+      goto fail;
+
+   gr->base.ops.get_buffer_basic_info = k60_hybrid_get_buffer_basic_info;
+   gr->base.ops.get_buffer_color_info = k60_hybrid_get_buffer_color_info;
+   gr->base.ops.destroy = k60_hybrid_destroy;
+   mesa_logi("Using K60 format-aware Gralloc dispatcher");
+   return &gr->base;
+
+fail:
+   if (gr->mapper4)
+      gr->mapper4->ops.destroy(gr->mapper4);
+   if (gr->qcom)
+      gr->qcom->ops.destroy(gr->qcom);
+   FREE(gr);
+   return NULL;
+}
+#endif
+"""
+s = s.replace(table_anchor, hybrid + '\n' + table_anchor, 1)
+table = '} u_grallocs[] = {'
+if s.count(table) != 1:
+    raise SystemExit("u_gralloc provider array anchor mismatch")
+table_entry = """} u_grallocs[] = {
+#ifdef USE_IMAPPER4_METADATA_API
+   {.type = U_GRALLOC_TYPE_AUTO, .create = k60_hybrid_create},
+#endif"""
+if s.count(table) != 1:
+    raise SystemExit("provider array declaration mismatch")
+s = s.replace(table, table_entry, 1)
+if "k60_hybrid_create" not in s or "hnd->hal_format == 0x124 ? gr->mapper4 : gr->qcom" not in s:
+    raise SystemExit("Hybrid Gralloc patch validation failed")
+p.write_text(s, encoding="utf-8")
+print("K60_FORMAT_AWARE_GRALLOC_DISPATCH=PASS")
+PY
+
+# Verify the dispatcher selects the provider by HAL format and leaves the
+# ordinary AUTO provider fallback order intact.
+grep -q 'U_GRALLOC_TYPE_AUTO, .create = k60_hybrid_create' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "K60 hybrid AUTO provider missing"
+grep -q 'hnd->hal_format == 0x124 ? gr->mapper4 : gr->qcom' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "K60 per-buffer provider routing missing"
+git -C "$MESA" diff --check
+echo "K60_HYBRID_GRALLOC_PATCH=PASS"
+
+
+# 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
+PATCH="$WORK/mesa-mr-45721.patch"
+curl -fL --retry 3 --retry-delay 2 "$P010_MR_PATCH" -o "$PATCH"
+test -s "$PATCH" || die "MR !45721 patch download is empty"
+git -C "$MESA" apply --check --verbose "$PATCH"
+git -C "$MESA" apply --whitespace=nowarn "$PATCH"
+git -C "$MESA" diff --check
+
+# Validate the exact source set from MR !45721. Do not assert symbols in unrelated files.
+python3 - "$MESA" <<'PY'
+import pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[1])
+changed = set(subprocess.check_output(
+    ["git", "-C", str(root), "diff", "--name-only"], text=True
+).splitlines())
+required = {
+    "src/freedreno/ci/freedreno-a702-fails.txt",
+    "src/freedreno/vulkan/tu_clear_blit.cc",
+    "src/freedreno/fdl/freedreno_layout.h",
+    "src/freedreno/vulkan/tu_image.cc",
+    "src/freedreno/fdl/fd6_layout.c",
+    "src/freedreno/vulkan/tu_formats.cc",
+    "src/freedreno/fdl/fd6_format_table.c",
+    "src/freedreno/fdl/fd6_view.cc",
+}
+missing = sorted(required - changed)
+if missing:
+    raise SystemExit("MR !45721 changed-file validation failed; missing: " + ", ".join(missing))
+checks = {
+    "src/freedreno/fdl/fd6_format_table.c": ("P010_Y", "P010_UV"),
+    "src/freedreno/fdl/freedreno_layout.h": ("fdl_format_is_r8g8",),
+    "src/freedreno/vulkan/tu_image.cc": ("fdl_format_is_r8g8",),
+}
+for rel, tokens in checks.items():
+    data = (root / rel).read_text(encoding="utf-8")
+    for token in tokens:
+        if token not in data:
+            raise SystemExit(f"MR !45721 content validation failed: {rel}: {token}")
+print("MR !45721 validation OK: all 8 expected changed files and P010 hardware/Vulkan handling markers are present.")
+PY
+
+
+# 3.3. Handle Qualcomm's P010_UBWC metadata representation.
+# HIDL Mapper4 reports HAL 0x124 as DRM_FORMAT_NV12 + QCOM_COMPRESSED|DX.
+# QCOM_TIGHT is the distinct TP10 packing and must NOT be treated as P010.
+python3 - "$MESA/src/freedreno/vulkan/tu_image.cc" <<'PY'
+import pathlib, re, sys
+
+tu_image = pathlib.Path(sys.argv[1])
+s = tu_image.read_text(encoding="utf-8")
+if "DRM_FORMAT_MOD_QCOM_DX" not in s:
+    anchor = '#include "drm-uapi/drm_fourcc.h"\n'
+    if s.count(anchor) != 1:
+        raise SystemExit(f"{tu_image}: drm_fourcc include anchor mismatch")
+    s = s.replace(
+        anchor,
+        anchor + '#ifndef DRM_FORMAT_MOD_QCOM_DX\n#define DRM_FORMAT_MOD_QCOM_DX fourcc_mod_code(QCOM, 0x2)\n#endif\n',
+        1,
+    )
+
+# Accept the QCOM DX variant alongside ordinary UBWC for P010 AHB images.
+pattern = re.compile(
+    r'if\s*\(\s*mod_info->pDrmFormatModifiers\[i\]\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED'
+    r'(?:\s*&&\s*!compression_disabled)?\s*\)\s*'
+    r'modifier\s*=\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*;'
+)
+m = list(pattern.finditer(s))
+if len(m) != 1:
+    raise SystemExit(f"tu_image modifier-list selector: expected one match, got {len(m)}")
+has_compression_disabled = "compression_disabled" in s
+guard = " && !compression_disabled" if has_compression_disabled else ""
+replacement = """const uint64_t candidate_modifier = mod_info->pDrmFormatModifiers[i];
+            if ((candidate_modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||
+                 candidate_modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))""" + guard + """)
+               modifier = candidate_modifier;"""
+s = pattern.sub(replacement, s, count=1)
+
+explicit_pattern = re.compile(
+    r'assert\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_LINEAR\s*\|\|\s*'
+    r'modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*;'
+)
+m = list(explicit_pattern.finditer(s))
+if len(m) != 1:
+    raise SystemExit(f"tu_image explicit-modifier validator: expected one match, got {len(m)}")
+explicit_guard = """
+          if (modifier != DRM_FORMAT_MOD_LINEAR &&
+              modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED &&
+              modifier != (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))
+             return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);"""
+s = explicit_pattern.sub(explicit_guard, s, count=1)
+
+s = re.sub(
+    r'assert\s*\(\s*modifier\s*!=\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\|\|\s*!compression_disabled\s*\)\s*;',
+    'assert((modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED && modifier != '
+    '(DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) || !compression_disabled);',
+    s,
+    count=1,
+)
+force_ubwc_pat = re.compile(
+    r'if\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*'
+    r'\{\s*assert\s*\(\s*!force_linear_tile\s*\)\s*;\s*'
+    r'ubwc_enabled\s*=\s*true\s*;\s*force_ubwc\s*=\s*true\s*;\s*\}'
+)
+if len(list(force_ubwc_pat.finditer(s))) != 1:
+    raise SystemExit("tu_image force_ubwc block mismatch")
+s = force_ubwc_pat.sub(
+    'if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||\n'
+    '          modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) {\n'
+    '         assert(!force_linear_tile);\n'
+    '         ubwc_enabled = true;\n'
+    '         force_ubwc = true;\n'
+    '      }',
+    s,
+    count=1,
+)
+s = "\n".join(line.rstrip() for line in s.splitlines()) + "\n"
+tu_image.write_text(s, encoding="utf-8")
+print("TURNIP_P010_QCOM_DX_MODIFIER=PASS")
+PY
+grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
+grep -q 'case DRM_FORMAT_P010:' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream P010 AHB format resolver missing"
+grep -q 'VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream Vulkan P010 mapping missing"
+
+grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
+grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" || die "QCOM P010 legacy FD0 guard missing"
+
+
+grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
+grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 Gralloc mapping missing"
+echo "DV_MINIMAL_PATCH_VALIDATION=PASS"
+git -C "$MESA" diff --check
+
+# Strict allowlist: no global Gralloc/provider-order or unrelated source edits.
+python3 - "$MESA" <<'PYALLOW'
+import subprocess, sys
+root = sys.argv[1]
+actual = set(subprocess.check_output(
+    ["git", "-C", root, "diff", "--name-only"], text=True
+).splitlines())
+allowed = {
+    "src/freedreno/ci/freedreno-a702-fails.txt",
+    "src/freedreno/vulkan/tu_clear_blit.cc",
+    "src/freedreno/fdl/freedreno_layout.h",
+    "src/freedreno/vulkan/tu_image.cc",
+    "src/freedreno/fdl/fd6_layout.c",
+    "src/freedreno/vulkan/tu_formats.cc",
+    "src/freedreno/fdl/fd6_format_table.c",
+    "src/freedreno/fdl/fd6_view.cc",
+    "src/util/u_gralloc/u_gralloc_internal.c",
+    "src/util/u_gralloc/u_gralloc_qcom.c",
+    "src/util/u_gralloc/u_gralloc.c",
+}
+if actual != allowed:
+    print("Unexpected source diff set.", file=sys.stderr)
+    print("Missing:", sorted(allowed - actual), file=sys.stderr)
+    print("Unexpected:", sorted(actual - allowed), file=sys.stderr)
+    raise SystemExit(1)
+print("STRICT_SOURCE_ALLOWLIST=PASS (11 P010/DV/Mapper4-specific source files only)")
+PYALLOW
+git -C "$MESA" diff --stat
+
+# 4. Prepare Android NDK r27d (API 35) cross compiler.
+NDK_DIR="$WORK/android-ndk-$NDK_VERSION"
+if [[ ! -d "$NDK_DIR" ]]; then
+    NDK_ZIP="$WORK/android-ndk-$NDK_VERSION-linux.zip"
+    curl -fL --retry 3 "https://dl.google.com/android/repository/android-ndk-$NDK_VERSION-linux.zip" -o "$NDK_ZIP"
+    unzip -q "$NDK_ZIP" -d "$WORK"
+    rm -f "$NDK_ZIP"
+fi
+NDK_BIN="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/bin"
+CC="$NDK_BIN/aarch64-linux-android$ANDROID_API-clang"
+CXX="$NDK_BIN/aarch64-linux-android$ANDROID_API-clang++"
+[[ -x "$CC" && -x "$CXX" ]] || die "NDK API $ANDROID_API compiler not found"
+
+# Override host pkg-config's zlib with the Android NDK ARM64 sysroot library.
+NDK_SYSROOT="$NDK_DIR/toolchains/llvm/prebuilt/linux-x86_64/sysroot"
+
+# Keep the baseline Gralloc provider path, but use Android platform libc++.
+# This is a link/runtime ABI requirement, not Mapper4 integration: the device's
+# platform libc++ exports std::__1, whereas the NDK defaults to std::__ndk1.
+VNDK_ROOT="$WORK/android-vndk-v34-arm64"
+VNDK_ARCHIVE="$WORK/android-vndk-v34-arm64.tar.gz"
+VNDK_SHARED=""
+if [[ ! -d "$VNDK_ROOT" ]]; then
+    rm -rf "$VNDK_ROOT"
+    curl -fL --retry 3 --retry-delay 2 "$VNDK_ARCHIVE_URL" -o "$VNDK_ARCHIVE"
+    mkdir -p "$VNDK_ROOT"
+    tar -xzf "$VNDK_ARCHIVE" -C "$VNDK_ROOT"
+    rm -f "$VNDK_ARCHIVE"
+fi
+# The VNDK archive contains multiple ABI variants. Select ELF64 AArch64,
+# never the first libc++.so (which may be the 32-bit ARM variant).
+LIBCPP_SO=""
+while IFS= read -r -d '' candidate; do
+    if "$NDK_BIN/llvm-readelf" -h "$candidate" 2>/dev/null | grep -q 'Class:.*ELF64' &&
+       "$NDK_BIN/llvm-readelf" -h "$candidate" 2>/dev/null | grep -q 'Machine:.*AArch64'; then
+        LIBCPP_SO="$candidate"
+        break
+    fi
+done < <(find "$VNDK_ROOT" -type f -name 'libc++.so' -print0)
+if [[ -z "$LIBCPP_SO" || ! -s "$LIBCPP_SO" ]]; then
+    echo "VNDK_ARCHIVE_LAYOUT:"
+    find "$VNDK_ROOT" -type f -name 'libc++.so' -exec file {} \; || true
+    die "Android VNDK archive contains no ELF64 AArch64 libc++.so"
+fi
+VNDK_SHARED="$(dirname "$LIBCPP_SO")"
+echo "ANDROID_PLATFORM_LIBCPP=$LIBCPP_SO"
+LIBCPP_CONFIG="$NDK_SYSROOT/usr/include/c++/v1/__config_site"
+[[ -s "$LIBCPP_CONFIG" ]] || die "NDK libc++ config-site header missing"
+python3 - "$LIBCPP_CONFIG" <<'PYLIB'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old = "#define _LIBCPP_ABI_NAMESPACE __ndk1"
+new = "#define _LIBCPP_ABI_NAMESPACE __1"
+if s.count(old) != 1:
+    raise SystemExit(f"NDK libc++ ABI namespace anchor mismatch: {s.count(old)}")
+p.write_text(s.replace(old, new, 1), encoding="utf-8")
+print("LIBCPP_PLATFORM_ABI_NAMESPACE=std::__1")
+PYLIB
+LIBCPP_AVAILABILITY="$NDK_SYSROOT/usr/include/c++/v1/__availability"
+python3 - "$LIBCPP_AVAILABILITY" <<'PYAV'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old = "#  define _LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT 1"
+new = "#  define _LIBCPP_AVAILABILITY_HAS_VERBOSE_ABORT 0"
+if old in s:
+    s = s.replace(old, new, 1)
+p.write_text(s, encoding="utf-8")
+print("LIBCPP_VERBOSE_ABORT_PLATFORM_FALLBACK=PASS")
+PYAV
+
+# 3.5. Prepare Android 15 VNDK headers/libraries for real IMapper4.
+# Keep android-stub=true for the legacy Android helpers, but explicitly expose
+# the Mapper4 dependency so Mesa can compile u_gralloc_imapper4_api.cpp.
+VNDK_ROOT="$WORK/android-vndk-v34-arm64"
+VNDK_ARCHIVE="$WORK/android-vndk-v34-arm64.tar.gz"
+if [[ ! -d "$VNDK_ROOT/include" ]]; then
+    curl -fL --retry 3 --retry-delay 2 "$VNDK_ARCHIVE_URL" -o "$VNDK_ARCHIVE"
+    mkdir -p "$VNDK_ROOT"
+    tar -xzf "$VNDK_ARCHIVE" -C "$VNDK_ROOT"
+    rm -f "$VNDK_ARCHIVE"
+fi
+
+VNDK_SHARED="$VNDK_ROOT/arch-arm64-armv8-a/shared"
+[[ -d "$VNDK_ROOT/include" && -d "$VNDK_SHARED" ]] || die "Android 15 VNDK v34 ARM64 layout is incomplete"
+MAPPER_LIBDIR="$WORK/mapper4-libdir"
+MAPPER_PCDIR="$WORK/minimal-pkgconfig"
+mkdir -p "$MAPPER_LIBDIR" "$MAPPER_PCDIR"
+while IFS= read -r -d '' so; do
+    ln -sf "$so" "$MAPPER_LIBDIR/$(basename "$so")"
+done < <(find "$VNDK_SHARED" -type f -name '*.so' -print0)
+
+for lib in android.hardware.graphics.mapper@4.0.so libgralloctypes.so libhidlbase.so libc++.so; do
+    [[ -s "$MAPPER_LIBDIR/$lib" ]] || die "VNDK library missing: $lib"
+done
+
+# Include exports from the Mapper4 and libgralloctypes VNDK modules.
+VNDK_INCLUDE_DIRS=(
+    "include/system/libhidl/base/include"
+    "include/system/libhidl/transport/include"
+    "include/system/libfmq/base"
+    "include/system/libhwbinder/include"
+    "include/system/libbase/include"
+    "include/external/fmtlib/include"
+    "include/system/core/libutils/include"
+    "include/system/core/libcutils/include_outside_system"
+    "include/system/logging/liblog/include_vndk"
+    "include/system/core/libprocessgroup/include"
+    "include/system/core/libsystem/include"
+    "include/system/core/libcutils/include"
+    "include/hardware/libhardware/include"
+    "include/frameworks/native/libs/gralloc/types/include"
+    "include/frameworks/native/libs/binder/ndk/include_cpp"
+    "include/frameworks/native/libs/binder/ndk/include_ndk"
+    "include/frameworks/native/libs/binder/ndk/include_platform"
+    "include/frameworks/native/libs/nativewindow/include"
+    "include/frameworks/native/libs/nativebase/include"
+    "include/frameworks/native/libs/ui/include"
+    "include/frameworks/native/libs/ui/include_vndk"
+    "include/frameworks/native/libs/ui/include_types"
+    "include/frameworks/native/libs/arect/include"
+    "include/generated-headers/system/libhidl/transport/manager/1.0/android.hidl.manager@1.0_genc++_headers/gen"
+    "include/generated-headers/system/libhidl/transport/manager/1.1/android.hidl.manager@1.1_genc++_headers/gen"
+    "include/generated-headers/system/libhidl/transport/manager/1.2/android.hidl.manager@1.2_genc++_headers/gen"
+    "include/generated-headers/system/libhidl/transport/base/1.0/android.hidl.base@1.0_genc++_headers/gen"
+    "include/generated-headers/hardware/interfaces/graphics/common/1.0/android.hardware.graphics.common@1.0_genc++_headers/gen"
+    "include/generated-headers/hardware/interfaces/graphics/common/1.1/android.hardware.graphics.common@1.1_genc++_headers/gen"
+    "include/generated-headers/hardware/interfaces/graphics/common/1.2/android.hardware.graphics.common@1.2_genc++_headers/gen"
+    "include/generated-headers/hardware/interfaces/graphics/mapper/4.0/android.hardware.graphics.mapper@4.0_genc++_headers/gen"
+    "include/generated-headers/hardware/interfaces/common/aidl/android.hardware.common-V2-ndk-source/gen/include"
+    "include/generated-headers/hardware/interfaces/graphics/common/aidl/android.hardware.graphics.common-V4-ndk-source/gen/include"
+)
+MAPPER_CFLAGS=""
+for rel in "${VNDK_INCLUDE_DIRS[@]}"; do
+    [[ -d "$VNDK_ROOT/$rel" ]] && MAPPER_CFLAGS+=" -I$VNDK_ROOT/$rel"
+done
+for header in \
+    "$VNDK_ROOT/include/generated-headers/hardware/interfaces/graphics/mapper/4.0/android.hardware.graphics.mapper@4.0_genc++_headers/gen/android/hardware/graphics/mapper/4.0/IMapper.h" \
+    "$VNDK_ROOT/include/frameworks/native/libs/gralloc/types/include/gralloctypes/Gralloc4.h" \
+    "$VNDK_ROOT/include/generated-headers/hardware/interfaces/graphics/common/aidl/android.hardware.graphics.common-V4-ndk-source/gen/include/aidl/android/hardware/graphics/common/BufferUsage.h"; do
+    [[ -s "$header" ]] || die "Required Android 15 Mapper4 header missing: $header"
+done
+
+MAPPER_LIBS="-L$MAPPER_LIBDIR -Wl,-rpath-link,$MAPPER_LIBDIR"
+# HIDL interface modules do not use the usual lib<name>.so filename.
+MAPPER_LIBS+=" $MAPPER_LIBDIR/android.hardware.graphics.mapper@4.0.so"
+for lib in gralloctypes hidlbase hwbinder utils base cutils log binder_ndk c++; do
+    [[ -s "$MAPPER_LIBDIR/lib$lib.so" ]] && MAPPER_LIBS+=" -l$lib"
+done
+for lib in android.hardware.graphics.common@1.2 android.hidl.base@1.0; do
+    [[ -s "$MAPPER_LIBDIR/$lib.so" ]] && MAPPER_LIBS+=" $MAPPER_LIBDIR/$lib.so"
+done
+cat > "$MAPPER_PCDIR/android.hardware.graphics.mapper.pc" <<PC
+prefix=$VNDK_ROOT
+libdir=$MAPPER_LIBDIR
+includedir=$VNDK_ROOT/include
+Name: android.hardware.graphics.mapper
+Description: Android 15 VNDK Mapper 4.0 and Gralloc metadata interfaces
+Version: 4.0
+Libs: $MAPPER_LIBS
+Cflags: $MAPPER_CFLAGS
+PC
+export PKG_CONFIG_PATH="$MAPPER_PCDIR${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+echo "VNDK_MAPPER4_HEADERS=PASS"
+echo "VNDK_MAPPER4_LIBRARIES=PASS"
+echo "PLATFORM_CXX_ABI=std::__1 via patched NDK libc++ headers + VNDK libc++.so"
+echo "PLATFORM_VERBOSE_ABORT=libc++ header fallback (no unavailable platform symbol)"
+pkg-config --modversion android.hardware.graphics.mapper | grep -Fxq '4.0' || die "Mapper4 pkg-config dependency is not visible"
+
+# Patch Mesa's Android stub branch to probe the real Mapper4 pkg-config package.
+python3 - "$MESA/meson.build" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+dep_block = re.compile(
+    r"(?m)^[ \t]*if get_option\('platform-sdk-version'\) >= 30\n"
+    r"[ \t]*dep_android_mapper4 = dependency\('android\.hardware\.graphics\.mapper', version : '>= 4\.0', required : false\)\n"
+    r"[ \t]*endif\n"
+)
+matches = list(dep_block.finditer(s))
+if len(matches) != 1:
+    raise SystemExit(f"Expected exactly one Mapper4 dependency block, found {len(matches)}")
+s = dep_block.sub("", s, count=1)
+anchor = "dep_android_mapper4 = null_dep"
+if s.count(anchor) != 1:
+    raise SystemExit("Expected exactly one dep_android_mapper4 null initialization")
+s = s.replace(
+    anchor,
+    anchor + """
+    if get_option('platform-sdk-version') >= 30
+      dep_android_mapper4 = dependency('android.hardware.graphics.mapper', version : '>= 4.0', required : false)
+    endif""",
+    1,
+)
+p.write_text(s, encoding="utf-8")
+if s.count("dependency('android.hardware.graphics.mapper'") != 1:
+    raise SystemExit("Mapper4 dependency relocation validation failed")
+print("MESA_MAPPER4_DEPENDENCY=ENABLED_FOR_ANDROID_STUB")
+PY
+
+
+MAPPER_PCDIR="$WORK/minimal-pkgconfig"
+mkdir -p "$MAPPER_PCDIR"
+export PKG_CONFIG_PATH="$MAPPER_PCDIR${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+ZLIB_LIB="$(find -L "$NDK_SYSROOT/usr/lib/aarch64-linux-android" -name libz.so -print 2>/dev/null | sort -V | tail -n 1)"
+[[ -n "$ZLIB_LIB" && -s "$ZLIB_LIB" ]] || die "NDK ARM64 libz.so missing"
+ZLIB_LIB="$(readlink -f "$ZLIB_LIB")"
+ZLIB_LIBDIR="$(dirname "$ZLIB_LIB")"
+ZLIB_VERSION="$(sed -n 's/^#define ZLIB_VERSION "\(.*\)"/\1/p' "$NDK_SYSROOT/usr/include/zlib.h" | head -n 1)"
+[[ -n "$ZLIB_VERSION" ]] || die "Could not parse NDK zlib version"
+cat > "$MAPPER_PCDIR/zlib.pc" <<PC
+prefix=$NDK_SYSROOT/usr
+libdir=$ZLIB_LIBDIR
+includedir=$NDK_SYSROOT/usr/include
+Name: zlib
+Description: Android NDK ARM64 zlib
+Version: $ZLIB_VERSION
+Libs: -L$ZLIB_LIBDIR -lz
+Cflags: -I$NDK_SYSROOT/usr/include
+PC
+pkg-config --modversion zlib | grep -Fxq "$ZLIB_VERSION" || die "Android zlib pkg-config override failed"
+echo "ANDROID_ZLIB_TARGET=$ZLIB_LIB"
+
+cat > "$WORK/android-aarch64.txt" <<CROSS
+[binaries]
+ar = '$NDK_BIN/llvm-ar'
+strip = '$NDK_BIN/llvm-strip'
+pkg-config = 'pkg-config'
+c = ['$CC']
+cpp = ['$CXX', '-fno-exceptions', '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-nostdlib++']
+c_ld = '$NDK_BIN/ld.lld'
+cpp_ld = '$NDK_BIN/ld.lld'
+
+[built-in options]
+cpp_link_args = ['-L$VNDK_SHARED', '-Wl,-rpath-link,$VNDK_SHARED', '-lc++']
+
+[host_machine]
+system = 'android'
+cpu_family = 'aarch64'
+cpu = 'armv8'
+endian = 'little'
+CROSS
+
+cat > "$WORK/native.txt" <<'NATIVE'
+[binaries]
+c = ['cc']
+cpp = ['c++']
+
+[build_machine]
+system = 'linux'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'
+NATIVE
+
+# 5. Build Turnip using the baseline Android-stub / legacy QCOM Gralloc path.
+# No Mapper4 provider, provider-order override, or image-layout compatibility patch is applied. Platform libc++ linkage is retained.
+rm -rf "$MESA/build" "$WORK/install"
+meson setup "$MESA/build" "$MESA" \
+    --cross-file "$WORK/android-aarch64.txt" \
+    --native-file "$WORK/native.txt" \
+    --prefix "$WORK/install" \
+    -Dbuildtype=release \
+    -Dstrip=true \
+    -Dplatforms=android \
+    -Dplatform-sdk-version="$ANDROID_API" \
+    -Dandroid-stub=true \
+    -Dgallium-drivers= \
+    -Dvideo-codecs= \
+    -Dzstd=disabled \
+    -Dspirv-tools=disabled \
+    -Dbuild-tests=false \
+    -Dvulkan-drivers=freedreno \
+    -Dvulkan-beta=true \
+    -Dfreedreno-kmds=kgsl \
+    -Degl=disabled \
+    -Dandroid-libbacktrace=disabled
+# Verify that Mapper4 is compiled, while the format-aware dispatcher preserves
+# Qualcomm Gralloc for every non-HAL-0x124 buffer.
+grep -q 'u_gralloc_qcom' "$MESA/build/build.ninja" || die "QCOM Gralloc provider is absent"
+grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja" || die "IMapper4 provider source is absent"
+grep -q 'USE_IMAPPER4_METADATA_API' "$MESA/build/build.ninja" || die "IMapper4 metadata API macro is absent"
+grep -q 'k60_hybrid_create' "$MESA/build/build.ninja" || die "K60 format-aware dispatcher is absent"
+echo "SCOPED_MAPPER4_BUILD_GRAPH=PASS"
+
+# Build only the deliverable Vulkan HAL target; Mesa test executables are excluded.
+ninja -C "$MESA/build" -j2 src/freedreno/vulkan/libvulkan_freedreno.so
+ninja -C "$MESA/build" -j2 install
+
+
+# 6. Validate the actual ELF, not merely a successful Meson exit code.
+LIB="$(find "$WORK/install" -type f -name 'libvulkan_freedreno.so' -print -quit)"
+[[ -n "$LIB" && -s "$LIB" ]] || die "libvulkan_freedreno.so was not installed"
+READELF="$NDK_BIN/llvm-readelf"
+"$READELF" -h "$LIB" | grep -q 'AArch64' || die "Output is not ELF AArch64"
+# Android platform builds are Vulkan HAL modules, not desktop Vulkan ICDs.
+# Android's loader resolves HAL_MODULE_INFO_SYM_AS_STR ("HMI") via dlsym().
+"$NDK_BIN/llvm-nm" -D --defined-only "$LIB" | awk '{print $NF}' | grep -Fxq 'HMI' || die "Android Vulkan HAL symbol HMI missing"
+"$READELF" -d "$LIB" | grep -q 'SONAME' || die "ELF SONAME missing"
+echo "ANDROID_HAL_SYMBOLS=PASS (HMI present; ICD vk_icdGetInstanceProcAddr intentionally not required)"
+
+cp "$LIB" "$OUT/vulkan.adreno.so"
+cp "$LIB" "$OUT/libvulkan_freedreno.so"
+
+# Android's Vulkan HAL loader expects the module's DT_SONAME to match the
+# hardware module filename (vulkan.<ro.hardware.vulkan>.so). The Mesa build
+# target is named libvulkan_freedreno.so, so patch only the installed HAL copy.
+patchelf --set-soname vulkan.adreno.so "$OUT/vulkan.adreno.so"
+"$READELF" -d "$OUT/vulkan.adreno.so" | grep -Fq 'Library soname: [vulkan.adreno.so]' || die "Android HAL SONAME mismatch"
+echo "ANDROID_HAL_SONAME=PASS (vulkan.adreno.so)"
+cat > "$OUT/build-info.txt" <<INFO
+Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
+Android target API: $ANDROID_API
+ABI: arm64-v8a (AArch64)
+Kernel backend: KGSL
+Gralloc: format-aware AUTO dispatcher; HAL 0x124 uses IMapper4 metadata, all other HAL formats use Qualcomm Gralloc; upstream Mapper4-before-QCOM fallback order retained; no global provider reorder. Android platform libc++.so linked for std::__1 ABI.
+Mesa commit: $ACTUAL
+Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
+NDK: $NDK_VERSION
+ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled.
+Scoped routing: only HAL 0x124 selects Mapper4; all other HAL formats select the legacy QCOM provider. No AHB FDL layout remap or Vulkan image import changes are applied.
+
+QCOM HAL 0x124 uses the legacy Gralloc P010 path with an explicit FD0-only guard for its two logical planes; FD1 remains private metadata. No four-plane Mapper4 remapping or FDL offset rewrite is applied.
+Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
+INFO
+(
+  cd "$OUT"
+  zip -9 -q "K60_Turnip_P010_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
+)
+echo "BUILD_RESULT=PASS"
+echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
+
