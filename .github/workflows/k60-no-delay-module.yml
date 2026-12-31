@@ -18,24 +18,24 @@ jobs:
       - name: Remove only delayed driver switching mechanism
         run: |
           python3 - <<'PY'
-          import zipfile, pathlib, hashlib, os
+          import zipfile, pathlib, hashlib, os, copy
           src = "最新模块.zip"
           dst = "out/K60_Module_No_Delayed_Loading.zip"
           os.makedirs("out", exist_ok=True)
           remove = {"rec_fix.sh", "warm.dex"}
           replacements = {}
           with zipfile.ZipFile(src, "r") as zin:
-              names = zin.namelist()
+              names = zin.namelist()\n    original = {n: zin.read(n) for n in names}
               assert "boot-completed.sh" in names
               assert "customize.sh" in names
               assert "post-fs-data.sh" in names
-              boot = zin.read("boot-completed.sh").decode("utf-8")
+              boot = original["boot-completed.sh"].decode("utf-8")
               launch = '/system/bin/sh "${0%/*}/rec_fix.sh" auto "$SS" </dev/null >/dev/null 2>&1 &'
               assert boot.count(launch) == 1, "expected exactly one delayed rec_fix launcher"
               boot = boot.replace('SS=$(pidof -s system_server)\n', '')
               boot = boot.replace(launch + '\n', '')
               replacements["boot-completed.sh"] = boot.encode()
-              custom = zin.read("customize.sh").decode("utf-8")
+              custom = original["customize.sh"].decode("utf-8")
               for line in (
                   'rm -f /data/local/tmp/k60_warm.mp4\n',
                   'set_perm "$MODPATH/rec_fix.sh" 0 0 0755\n',
@@ -49,13 +49,13 @@ jobs:
                       if info.filename in remove:
                           continue
                       data = replacements.get(info.filename, zin.read(info.filename))
-                      zout.writestr(info, data)
+                      zout.writestr(copy.copy(info), data)
               # Validate output and ensure only the intended files/lines changed.
               with zipfile.ZipFile(dst, "r") as zout:
                   out_names = zout.namelist()
-                  assert not (remove & set(out_names)), "delayed helper files remain"
-                  assert zout.read("post-fs-data.sh") == zin.read("post-fs-data.sh"), "early Turnip mount changed"
-                  assert zout.read("turnip/vulkan.adreno.so") == zin.read("turnip/vulkan.adreno.so"), "driver binary changed"
+                  assert zout.testzip() is None, "output ZIP integrity failure"\n      assert not (remove & set(out_names)), "delayed helper files remain"
+                  assert zout.read("post-fs-data.sh") == original["post-fs-data.sh"], "early Turnip mount changed"
+                  assert zout.read("turnip/vulkan.adreno.so") == original["turnip/vulkan.adreno.so"], "driver binary changed"
                   assert launch.encode() not in zout.read("boot-completed.sh")
                   assert b"rec_fix.sh" not in zout.read("boot-completed.sh")
                   assert b"warm.dex" not in zout.read("customize.sh")
