@@ -326,7 +326,7 @@ if "hnd->hal_format == 0x124 &&" not in s or "hnd->hal_format != 0x124 && out->o
     raise SystemExit("HAL 0x124 FD0-only Mapper4 guard validation failed")
 p.write_text(s, encoding="utf-8")
 print("MAPPER4_HAL0124_FD0_ONLY=PASS")
-PY
+PYFD
 
 
 # 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
