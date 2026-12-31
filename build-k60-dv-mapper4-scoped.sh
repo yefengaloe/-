@@ -328,6 +328,37 @@ p.write_text(s, encoding="utf-8")
 print("MAPPER4_HAL0124_FD0_ONLY=PASS")
 PYFD
 
+# Mapper4 reports HAL 0x124 as DRM_FORMAT_NV12 even though the buffer is
+# Qualcomm 10-bit P010_UBWC. Translate only this exact HAL/FourCC pair.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PYP010'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+include_anchor = '#include "u_gralloc_internal.h"'
+if s.count(include_anchor) != 1:
+    raise SystemExit("Mapper4 FourCC include anchor mismatch")
+s = s.replace(include_anchor,
+              '#include "drm-uapi/drm_fourcc.h"\n' + include_anchor, 1)
+pattern = re.compile(
+    r"status\s*=\s*android::gralloc4::decodePixelFormatFourCC\(encoded_format,\s*&drm_fourcc\);\s*if \(status != android::OK\)\s*return -EINVAL;"
+)
+matches = list(pattern.finditer(s))
+if len(matches) != 1:
+    raise SystemExit(f"Mapper4 FourCC decode anchor mismatch: {len(matches)}")
+replacement = matches[0].group(0) + """
+
+   if (hnd->hal_format == 0x124) {
+      if (drm_fourcc != DRM_FORMAT_NV12)
+         return -EINVAL;
+      drm_fourcc = DRM_FORMAT_P010;
+   }"""
+s = pattern.sub(lambda m: replacement, s, count=1)
+if "drm_fourcc = DRM_FORMAT_P010;" not in s:
+    raise SystemExit("Mapper4 HAL 0x124 P010 FourCC override validation failed")
+p.write_text(s, encoding="utf-8")
+print("MAPPER4_HAL0124_NV12_TO_P010=PASS")
+PYP010
+
 
 # 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
 PATCH="$WORK/mesa-mr-45721.patch"
@@ -829,7 +860,7 @@ NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled.
 Scoped routing: only HAL 0x124 selects Mapper4; all other HAL formats select the legacy QCOM provider. No AHB FDL layout remap or Vulkan image import changes are applied.
 
-HAL 0x124 Mapper4 returns four DRM modifier planes; all four are explicitly assigned to native_handle FD0, while FD1 remains the private Qualcomm metadata sidecar. The generic offset==0 FD-switch heuristic remains unchanged for every other HAL format. No FDL offset rewrite or Vulkan image import change is applied. The legacy QCOM fallback also retains its two-logical-plane FD0 guard.
+HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four DRM modifier planes are explicitly assigned to native_handle FD0, while FD1 remains the private Qualcomm metadata sidecar. The generic offset==0 FD-switch heuristic remains unchanged for every other HAL format. No FDL offset rewrite or Vulkan image import change is applied. The legacy QCOM fallback also retains its two-logical-plane FD0 guard.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
