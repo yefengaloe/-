@@ -346,14 +346,16 @@ for old, new in repls:
     if count != 1:
         raise SystemExit("AHB instrumentation anchor mismatch (%d): %s" % (count, old[:100]))
     s=s.replace(old,new,1)
-required=[
-"K60_DV_AHB_DIAG_V2 stage=AHB_DESC",
-"K60_DV_AHB_DIAG_V2 stage=BASIC_INFO",
-"K60_DV_AHB_DIAG_V2 stage=COLOR_INFO",
-"K60_DV_AHB_DIAG_V2 stage=FD_PROPERTIES",
-]
-for marker in required:
-    if s.count(marker)!=1: raise SystemExit("missing diagnostic marker "+marker)
+required={
+"K60_DV_AHB_DIAG_V2 stage=AHB_DESC": 1,
+"K60_DV_AHB_DIAG_V2 stage=BASIC_INFO": 2,
+"K60_DV_AHB_DIAG_V2 stage=COLOR_INFO": 2,
+"K60_DV_AHB_DIAG_V2 stage=FD_PROPERTIES": 2,
+}
+for marker, expected in required.items():
+    count=s.count(marker)
+    if count != expected:
+        raise SystemExit("diagnostic marker count mismatch for %s: expected %d, got %d" % (marker, expected, count))
 p.write_text(s,encoding="utf-8")
 print("K60_DV_AHB_DIAG_V2=PASS (AHB description, basic info, color info, FD properties)")
 PYAHB
