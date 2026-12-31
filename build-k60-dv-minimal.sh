@@ -260,10 +260,10 @@ s = p.read_text(encoding="utf-8")
 # Use Android's native logger directly so this diagnostic is independent of
 # Mesa's configurable logger backend. The same liblog dependency is already
 # required by Mesa's Android logger implementation.
-include_anchor = '#include "vk_android.h"\\n'
+include_anchor = '#include "vk_android.h"\n'
 if s.count(include_anchor) != 1:
     raise SystemExit(f"Android logger include anchor mismatch: {s.count(include_anchor)}")
-s = s.replace(include_anchor, include_anchor + '\\n#include <android/log.h>\\n#define K60_AHB_DIAG(...) \\\\n   __android_log_print(ANDROID_LOG_ERROR, "K60_DV_AHB_DIAG_V3", __VA_ARGS__)\\n', 1)
+s = s.replace(include_anchor, include_anchor + '\n#include <android/log.h>\n#define K60_AHB_DIAG(...) __android_log_print(ANDROID_LOG_ERROR, "K60_DV_AHB_DIAG_V3", __VA_ARGS__)\n', 1)
 repls = [
 ("""   AHardwareBuffer_describe(buffer, &desc);
 
