@@ -1,0 +1,80 @@
+name: Build K60 module without delayed recorder fix
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "最新模块.zip"
+      - ".github/workflows/k60-no-delay-module.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  patch-module:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Remove only delayed driver switching mechanism
+        run: |
+          python3 - <<'PY'
+          import zipfile, pathlib, hashlib, os
+          src = "最新模块.zip"
+          dst = "out/K60_Module_No_Delayed_Loading.zip"
+          os.makedirs("out", exist_ok=True)
+          remove = {"rec_fix.sh", "warm.dex"}
+          replacements = {}
+          with zipfile.ZipFile(src, "r") as zin:
+              names = zin.namelist()
+              assert "boot-completed.sh" in names
+              assert "customize.sh" in names
+              assert "post-fs-data.sh" in names
+              boot = zin.read("boot-completed.sh").decode("utf-8")
+              launch = '/system/bin/sh "${0%/*}/rec_fix.sh" auto "$SS" </dev/null >/dev/null 2>&1 &'
+              assert boot.count(launch) == 1, "expected exactly one delayed rec_fix launcher"
+              boot = boot.replace('SS=$(pidof -s system_server)\n', '')
+              boot = boot.replace(launch + '\n', '')
+              replacements["boot-completed.sh"] = boot.encode()
+              custom = zin.read("customize.sh").decode("utf-8")
+              for line in (
+                  'rm -f /data/local/tmp/k60_warm.mp4\n',
+                  'set_perm "$MODPATH/rec_fix.sh" 0 0 0755\n',
+                  'set_perm "$MODPATH/warm.dex" 0 0 0644\n',
+              ):
+                  assert custom.count(line) == 1, "expected customize entry missing: " + line.strip()
+                  custom = custom.replace(line, '')
+              replacements["customize.sh"] = custom.encode()
+              with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
+                  for info in zin.infolist():
+                      if info.filename in remove:
+                          continue
+                      data = replacements.get(info.filename, zin.read(info.filename))
+                      zout.writestr(info, data)
+              # Validate output and ensure only the intended files/lines changed.
+              with zipfile.ZipFile(dst, "r") as zout:
+                  out_names = zout.namelist()
+                  assert not (remove & set(out_names)), "delayed helper files remain"
+                  assert zout.read("post-fs-data.sh") == zin.read("post-fs-data.sh"), "early Turnip mount changed"
+                  assert zout.read("turnip/vulkan.adreno.so") == zin.read("turnip/vulkan.adreno.so"), "driver binary changed"
+                  assert launch.encode() not in zout.read("boot-completed.sh")
+                  assert b"rec_fix.sh" not in zout.read("boot-completed.sh")
+                  assert b"warm.dex" not in zout.read("customize.sh")
+                  for n in out_names:
+                      if n.endswith((".sh", ".prop", ".txt", ".rc")):
+                          data = zout.read(n)
+                          assert b"rec_fix.sh" not in data and b"warm.dex" not in data, "stale delayed-loader reference: " + n
+                  print("OUTPUT", dst)
+                  print("FILES_BEFORE", len(names), "FILES_AFTER", len(out_names))
+                  print("DRIVER_SHA256", hashlib.sha256(zout.read("turnip/vulkan.adreno.so")).hexdigest())
+                  print("POST_FS_DATA_SHA256", hashlib.sha256(zout.read("post-fs-data.sh")).hexdigest())
+                  print("BOOT_COMPLETED_SHA256", hashlib.sha256(zout.read("boot-completed.sh")).hexdigest())
+                  print("CUSTOMIZE_SHA256", hashlib.sha256(zout.read("customize.sh")).hexdigest())
+                  print("VALIDATION=PASS")
+          PY
+      - name: Upload no-delay module
+        uses: actions/upload-artifact@v4
+        with:
+          name: K60-Module-No-Delayed-Loading
+          path: out/K60_Module_No_Delayed_Loading.zip
+          if-no-files-found: error
+          retention-days: 14
