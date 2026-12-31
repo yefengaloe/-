@@ -439,6 +439,8 @@ for marker, expected in required.items():
         raise SystemExit("diagnostic marker count mismatch for %s: expected %d, got %d" % (marker, expected, count))
 p.write_text(s,encoding="utf-8")
 print("K60_DV_AHB_DIAG_V3=PASS (direct Android log; API entry, format query, Gralloc stages, FD properties, layout entry)")
+PYAHB
+
 # 2.4. V4 diagnostics: identify the selected Gralloc provider and the exact
 # fallback failure point. Diagnostic-only; no provider order or return values change.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" "$MESA/src/util/u_gralloc/u_gralloc_fallback.c" "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" <<'PYV4'
@@ -593,9 +595,6 @@ q = sub_once(
 q_path.write_text(q, encoding="utf-8")
 print("K60_DV_AHB_DIAG_V4=PASS (provider selection/callback + fallback FD/lock/decode + QCOM init rejection reasons)")
 PYV4
-
-PYAHB
-
 # 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
 PATCH="$WORK/mesa-mr-45721.patch"
 curl -fL --retry 3 --retry-delay 2 "$P010_MR_PATCH" -o "$PATCH"
