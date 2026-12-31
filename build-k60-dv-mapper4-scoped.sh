@@ -142,24 +142,6 @@ python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" <<'PY'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
-mapper4 = "{.type = U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create}"
-qcom = "{.type = U_GRALLOC_TYPE_QCOM, .create = u_gralloc_qcom_create}"
-if s.count(mapper4) != 1 or s.count(qcom) != 1:
-    raise SystemExit("Unexpected upstream u_gralloc provider table")
-if s.index(mapper4) >= s.index(qcom):
-    raise SystemExit("Upstream Mapper4-before-QCOM order is not present")
-if "K60_GRALLOC_SELECTED" in s:
-    raise SystemExit("Unexpected diagnostic code in upstream source")
-print("UPSTREAM_FALLBACK_PROVIDER_ORDER=PASS")
-PY
-
-# 3.56. Use a format-aware AUTO dispatcher instead of making Mapper4 the
-# global provider. The Qualcomm provider remains responsible for ordinary
-# buffers; only HAL 0x124 P010_UBWC is queried through Mapper4.
-python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" <<'PY'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1])
-s = p.read_text(encoding="utf-8")
 if "struct k60_hybrid_gralloc" in s:
     raise SystemExit("K60 hybrid Gralloc patch already present")
 include_anchor = '#include "u_gralloc_internal.h"'
@@ -171,6 +153,12 @@ if s.count(table_anchor) != 1:
     raise SystemExit("u_gralloc mutex anchor mismatch")
 hybrid = r"""
 #ifdef USE_IMAPPER4_METADATA_API
+/*
+ * K60: keep Mapper4 out of the global AUTO provider list. QCOM handles
+ * ordinary buffers; Mapper4 is instantiated lazily only for HAL 0x124.
+ */
+static simple_mtx_t k60_mapper4_mutex = SIMPLE_MTX_INITIALIZER;
+
 struct k60_hybrid_gralloc {
    struct u_gralloc base;
    struct u_gralloc *qcom;
@@ -178,10 +166,27 @@ struct k60_hybrid_gralloc {
 };
 
 static struct u_gralloc *
+k60_get_mapper4(struct k60_hybrid_gralloc *gr)
+{
+   struct u_gralloc *mapper4;
+
+   simple_mtx_lock(&k60_mapper4_mutex);
+   if (!gr->mapper4)
+      gr->mapper4 = u_gralloc_imapper_api_create();
+   mapper4 = gr->mapper4;
+   simple_mtx_unlock(&k60_mapper4_mutex);
+
+   return mapper4;
+}
+
+static struct u_gralloc *
 k60_select_gralloc(struct k60_hybrid_gralloc *gr,
                    struct u_gralloc_buffer_handle *hnd)
 {
-   return hnd->hal_format == 0x124 ? gr->mapper4 : gr->qcom;
+   if (hnd->hal_format == 0x124)
+      return k60_get_mapper4(gr);
+
+   return gr->qcom;
 }
 
 static int
@@ -191,6 +196,10 @@ k60_hybrid_get_buffer_basic_info(struct u_gralloc *base,
 {
    struct k60_hybrid_gralloc *gr = (struct k60_hybrid_gralloc *)base;
    struct u_gralloc *selected = k60_select_gralloc(gr, hnd);
+
+   if (!selected || !selected->ops.get_buffer_basic_info)
+      return -ENODEV;
+
    return selected->ops.get_buffer_basic_info(selected, hnd, out);
 }
 
@@ -201,6 +210,9 @@ k60_hybrid_get_buffer_color_info(struct u_gralloc *base,
 {
    struct k60_hybrid_gralloc *gr = (struct k60_hybrid_gralloc *)base;
    struct u_gralloc *selected = k60_select_gralloc(gr, hnd);
+
+   if (!selected)
+      return -ENODEV;
 
    if (selected->ops.get_buffer_color_info)
       return selected->ops.get_buffer_color_info(selected, hnd, out);
@@ -218,8 +230,15 @@ static int
 k60_hybrid_destroy(struct u_gralloc *base)
 {
    struct k60_hybrid_gralloc *gr = (struct k60_hybrid_gralloc *)base;
-   if (gr->mapper4)
-      gr->mapper4->ops.destroy(gr->mapper4);
+   struct u_gralloc *mapper4;
+
+   simple_mtx_lock(&k60_mapper4_mutex);
+   mapper4 = gr->mapper4;
+   gr->mapper4 = NULL;
+   simple_mtx_unlock(&k60_mapper4_mutex);
+
+   if (mapper4)
+      mapper4->ops.destroy(mapper4);
    if (gr->qcom)
       gr->qcom->ops.destroy(gr->qcom);
    FREE(gr);
@@ -233,24 +252,18 @@ k60_hybrid_create(void)
    if (!gr)
       return NULL;
 
-   gr->mapper4 = u_gralloc_imapper_api_create();
+   /* Do not initialize Mapper4 here. Ordinary UI buffers must not touch it. */
    gr->qcom = u_gralloc_qcom_create();
-   if (!gr->mapper4 || !gr->qcom)
-      goto fail;
 
    gr->base.ops.get_buffer_basic_info = k60_hybrid_get_buffer_basic_info;
    gr->base.ops.get_buffer_color_info = k60_hybrid_get_buffer_color_info;
    gr->base.ops.destroy = k60_hybrid_destroy;
-   mesa_logi("Using K60 format-aware Gralloc dispatcher");
-   return &gr->base;
 
-fail:
-   if (gr->mapper4)
-      gr->mapper4->ops.destroy(gr->mapper4);
-   if (gr->qcom)
-      gr->qcom->ops.destroy(gr->qcom);
-   FREE(gr);
-   return NULL;
+   if (!gr->qcom)
+      mesa_logw("K60 QCOM Gralloc initialization failed; refusing global Mapper4 fallback");
+
+   mesa_logi("Using K60 lazy HAL 0x124-only Mapper4 dispatcher");
+   return &gr->base;
 }
 #endif
 """
@@ -262,21 +275,31 @@ table_entry = """} u_grallocs[] = {
 #ifdef USE_IMAPPER4_METADATA_API
    {.type = U_GRALLOC_TYPE_AUTO, .create = k60_hybrid_create},
 #endif"""
-if s.count(table) != 1:
-    raise SystemExit("provider array declaration mismatch")
 s = s.replace(table, table_entry, 1)
-if "k60_hybrid_create" not in s or "hnd->hal_format == 0x124 ? gr->mapper4 : gr->qcom" not in s:
-    raise SystemExit("Hybrid Gralloc patch validation failed")
+mapper4_entry = "   {.type = U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create},"
+if s.count(mapper4_entry) != 1:
+    raise SystemExit("Expected exactly one global Mapper4 provider entry")
+s = s.replace(mapper4_entry, "   /* Mapper4 is accessed only through the lazy HAL 0x124 dispatcher. */", 1)
+if "hnd->hal_format == 0x124" not in s or "u_gralloc_imapper_api_create()" not in s:
+    raise SystemExit("Lazy Mapper4 routing validation failed")
+if mapper4_entry in s:
+    raise SystemExit("Global Mapper4 provider entry remains")
 p.write_text(s, encoding="utf-8")
-print("K60_FORMAT_AWARE_GRALLOC_DISPATCH=PASS")
+print("K60_LAZY_MAPPER4_DISPATCH=PASS")
+print("K60_GLOBAL_MAPPER4_FALLBACK_DISABLED=PASS")
 PY
 
-# Verify the dispatcher selects the provider by HAL format and leaves the
-# ordinary AUTO provider fallback order intact.
-grep -q 'U_GRALLOC_TYPE_AUTO, .create = k60_hybrid_create' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "K60 hybrid AUTO provider missing"
-grep -q 'hnd->hal_format == 0x124 ? gr->mapper4 : gr->qcom' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "K60 per-buffer provider routing missing"
+# Verify Mapper4 is compiled for direct lazy use but is absent from the
+# global AUTO provider list. QCOM remains the sole ordinary-buffer provider.
+grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja" || die "IMapper4 implementation source is absent"
+grep -q 'k60_get_mapper4' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "Lazy Mapper4 initializer is absent"
+grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x124 selector is absent"
+if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c"; then
+    die "Global Mapper4 AUTO fallback remains enabled"
+fi
+grep -q 'U_GRALLOC_TYPE_AUTO, .create = k60_hybrid_create' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "K60 AUTO dispatcher is absent"
 git -C "$MESA" diff --check
-echo "K60_HYBRID_GRALLOC_PATCH=PASS"
+echo "SCOPED_LAZY_MAPPER4_DISPATCH=PASS"
 
 
 # 3.4. Do not reinterpret later AIDL ChromaSiting values in the Android 15
