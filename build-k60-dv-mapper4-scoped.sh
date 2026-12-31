@@ -572,6 +572,7 @@ allowed = {
     "src/freedreno/vulkan/tu_formats.cc",
     "src/freedreno/fdl/fd6_format_table.c",
     "src/freedreno/fdl/fd6_view.cc",
+    "src/freedreno/common/freedreno_devices.py",
     "src/util/u_gralloc/u_gralloc_internal.c",
     "src/util/u_gralloc/u_gralloc_qcom.c",
     "src/util/u_gralloc/u_gralloc.c",
@@ -582,7 +583,7 @@ if actual != allowed:
     print("Missing:", sorted(allowed - actual), file=sys.stderr)
     print("Unexpected:", sorted(actual - allowed), file=sys.stderr)
     raise SystemExit(1)
-print("STRICT_SOURCE_ALLOWLIST=PASS (12 P010/DV/Mapper4-specific source files only)")
+print("STRICT_SOURCE_ALLOWLIST=PASS (13 P010/DV/Mapper4/FD730-specific source files only)")
 PYALLOW
 git -C "$MESA" diff --stat
 
