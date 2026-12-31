@@ -539,7 +539,7 @@ f_path.write_text(f, encoding="utf-8")
 q = q_path.read_text(encoding="utf-8")
 q = sub_once(
     q,
-    r"(?s)^(?P<i>[ \t]*)err = hw_get_module\(GRALLOC_HARDWARE_MODULE_ID,\s*\n(?P=i)\\s*\(const hw_module_t \*\*\)&gr->gralloc_module\);",
+    r"(?s)^(?P<i>[ \t]*)err = hw_get_module\(GRALLOC_HARDWARE_MODULE_ID,\s*\n(?P=i)\s*\(const hw_module_t \*\*\)&gr->gralloc_module\);",
     r'\g<i>err = hw_get_module(GRALLOC_HARDWARE_MODULE_ID,\n'
     r'\g<i>                    (const hw_module_t **)&gr->gralloc_module);\n'
     r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_HW_MODULE err=%d module=%p name=%s author=%s api=%u", '
@@ -580,7 +580,7 @@ q = sub_once(
 )
 q = sub_once(
     q,
-    r"(?s)^(?P<i>[ \t]*)err = gr->perform\(gr->perform_handle,\s*\n(?P=i)\\s*GRALLOC_MODULE_PERFORM_GET_STRIDE,\s*\n(?P=i)\\s*QCOM_GRALLOC_PROBE_WIDTH,\s*\n(?P=i)\\s*QCOM_GRALLOC_PROBE_FORMAT,\s*\n(?P=i)\\s*&out_stride\);",
+    r"(?s)^(?P<i>[ \t]*)err = gr->perform\(gr->perform_handle,\s*\n(?P=i)\s*GRALLOC_MODULE_PERFORM_GET_STRIDE,\s*\n(?P=i)\s*QCOM_GRALLOC_PROBE_WIDTH,\s*\n(?P=i)\s*QCOM_GRALLOC_PROBE_FORMAT,\s*\n(?P=i)\s*&out_stride\);",
     r'\g<i>err = gr->perform(gr->perform_handle,\n'
     r'\g<i>                    GRALLOC_MODULE_PERFORM_GET_STRIDE,\n'
     r'\g<i>                    QCOM_GRALLOC_PROBE_WIDTH,\n'
