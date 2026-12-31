@@ -449,6 +449,17 @@ import pathlib, re, sys
 u_path, f_path, q_path = map(pathlib.Path, sys.argv[1:])
 u = u_path.read_text(encoding="utf-8")
 f = f_path.read_text(encoding="utf-8")
+q = q_path.read_text(encoding="utf-8")
+
+# Direct Android liblog avoids dependence on Mesa's logger routing.
+for path, source in ((u_path, u), (f_path, f), (q_path, q)):
+    if "#include <android/log.h>" not in source:
+        source = '#include <android/log.h>\\n#define K60_V4_LOG(...) __android_log_print(ANDROID_LOG_ERROR, "K60_DV_AHB_DIAG_V4", __VA_ARGS__)\\n' + source
+    else:
+        source = source.replace("#include <android/log.h>", '#include <android/log.h>\\n#define K60_V4_LOG(...) __android_log_print(ANDROID_LOG_ERROR, "K60_DV_AHB_DIAG_V4", __VA_ARGS__)', 1)
+    if path == u_path: u = source
+    elif path == f_path: f = source
+    else: q = source
 
 def sub_once(text, pattern, replacement, label):
     out, n = re.subn(pattern, replacement, text, count=1, flags=re.M)
@@ -463,7 +474,7 @@ u = sub_once(
     u,
     r"^(?P<i>[ \t]*)if \(u_gralloc_cache\[type\]\.u_gralloc != NULL\) \{\s*\n(?P=i)   u_gralloc_cache\[type\]\.refcount\+\+;",
     r'\g<i>if (u_gralloc_cache[type].u_gralloc != NULL) {\n'
-    r'\g<i>   mesa_loge("K60_DV_AHB_DIAG_V4 stage=PROVIDER_CACHE type=%d", '
+    r'\g<i>   K60_V4_LOG("stage=PROVIDER_CACHE type=%d", '
     r'u_gralloc_cache[type].u_gralloc->type);\n'
     r'\g<i>   u_gralloc_cache[type].refcount++;',
     "provider cache marker"
@@ -471,10 +482,10 @@ u = sub_once(
 u = sub_once(
     u,
     r"^(?P<i>[ \t]*)u_gralloc_cache\[type\]\.u_gralloc = u_grallocs\[i\]\.create\(\);$",
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=PROVIDER_TRY type=%d index=%d", '
+    r'\g<i>K60_V4_LOG("stage=PROVIDER_TRY type=%d index=%d", '
     r'u_grallocs[i].type, i);\n'
     r'\g<i>u_gralloc_cache[type].u_gralloc = u_grallocs[i].create();\n'
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=PROVIDER_RESULT type=%d success=%d ptr=%p", '
+    r'\g<i>K60_V4_LOG("stage=PROVIDER_RESULT type=%d success=%d ptr=%p", '
     r'u_grallocs[i].type, u_gralloc_cache[type].u_gralloc != NULL, '
     r'(void *)u_gralloc_cache[type].u_gralloc);',
     "provider try/result markers"
@@ -482,12 +493,12 @@ u = sub_once(
 u = sub_once(
     u,
     r"^(?P<i>[ \t]*)ret = gralloc->ops\.get_buffer_basic_info\(gralloc, hnd, &info\);$",
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=BASIC_CALL provider=%d hal=0x%x pixel_stride=%d numFds=%d numInts=%d", '
+    r'\g<i>K60_V4_LOG("stage=BASIC_CALL provider=%d hal=0x%x pixel_stride=%d numFds=%d numInts=%d", '
     r'gralloc->type, hnd->hal_format, hnd->pixel_stride, '
     r'hnd->handle ? hnd->handle->numFds : -1, '
     r'hnd->handle ? hnd->handle->numInts : -1);\n'
     r'\g<i>ret = gralloc->ops.get_buffer_basic_info(gralloc, hnd, &info);\n'
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=BASIC_RETURN provider=%d ret=%d", '
+    r'\g<i>K60_V4_LOG("stage=BASIC_RETURN provider=%d ret=%d", '
     r'gralloc->type, ret);',
     "basic callback markers"
 )
@@ -500,7 +511,7 @@ f = sub_once(
     f,
     r"^(?P<i>[ \t]*)num_fds = get_native_buffer_fds\(hnd->handle, fds\);\s*\n(?P=i)if \(num_fds == 0\)\s*\n(?P=i)   return -EINVAL;",
     r'\g<i>num_fds = get_native_buffer_fds(hnd->handle, fds);\n'
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=FALLBACK_FDS count=%d hal=0x%x native_numFds=%d native_numInts=%d", '
+    r'\g<i>K60_V4_LOG("stage=FALLBACK_FDS count=%d hal=0x%x native_numFds=%d native_numInts=%d", '
     r'num_fds, hnd->hal_format, hnd->handle ? hnd->handle->numFds : -1, '
     r'hnd->handle ? hnd->handle->numInts : -1);\n'
     r'\g<i>if (num_fds == 0)\n'
@@ -511,25 +522,25 @@ f = sub_once(
     f,
     r"^(?P<i>[ \t]*)if \(!gr_mod \|\| !gr_mod->lock_ycbcr\) \{\s*\n(?P=i)   return -EINVAL;\s*\n(?P=i)\}",
     r'\g<i>if (!gr_mod || !gr_mod->lock_ycbcr) {\n'
-    r'\g<i>   mesa_loge("K60_DV_AHB_DIAG_V4 stage=FALLBACK_LOCK_CALLBACK module_present=%d callback_present=%d", '
+    r'\g<i>   K60_V4_LOG("stage=FALLBACK_LOCK_CALLBACK module_present=%d callback_present=%d", '
     r'gr_mod != NULL, gr_mod && gr_mod->lock_ycbcr != NULL);\n'
     r'\g<i>   return -EINVAL;\n'
     r'\g<i>}\n'
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=FALLBACK_LOCK_CALLBACK available=1");',
+    r'\g<i>K60_V4_LOG("stage=FALLBACK_LOCK_CALLBACK available=1");',
     "fallback lock callback marker"
 )
 f = sub_once(
     f,
     r"^(?P<i>[ \t]*)ret = gr_mod->lock_ycbcr\(gr_mod, hnd->handle, 0, 0, 0, 0, 0, &ycbcr\);$",
     r'\g<i>ret = gr_mod->lock_ycbcr(gr_mod, hnd->handle, 0, 0, 0, 0, 0, &ycbcr);\n'
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=FALLBACK_LOCK_YCBCR ret=%d", ret);',
+    r'\g<i>K60_V4_LOG("stage=FALLBACK_LOCK_YCBCR ret=%d", ret);',
     "fallback lock_ycbcr result marker"
 )
 f = sub_once(
     f,
     r"^(?P<i>[ \t]*)ret = bufferinfo_from_ycbcr\(&ycbcr, hnd, out\);\s*\n(?P=i)if \(ret\)\s*\n(?P=i)   return ret;",
     r'\g<i>ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);\n'
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=FALLBACK_YCBCR_DECODE ret=%d fourcc=0x%x planes=%d chroma_step=%zu", '
+    r'\g<i>K60_V4_LOG("stage=FALLBACK_YCBCR_DECODE ret=%d fourcc=0x%x planes=%d chroma_step=%zu", '
     r'ret, out->drm_fourcc, out->num_planes, ycbcr.chroma_step);\n'
     r'\g<i>if (ret)\n'
     r'\g<i>   return ret;',
@@ -538,13 +549,12 @@ f = sub_once(
 f_path.write_text(f, encoding="utf-8")
 
 # Explain why the QCOM provider is accepted or rejected during initialization.
-q = q_path.read_text(encoding="utf-8")
 q = sub_once(
     q,
     r"(?s)^(?P<i>[ \t]*)err = hw_get_module\(GRALLOC_HARDWARE_MODULE_ID,\s*\n(?P=i)\s*\(const hw_module_t \*\*\)&gr->gralloc_module\);",
     r'\g<i>err = hw_get_module(GRALLOC_HARDWARE_MODULE_ID,\n'
     r'\g<i>                    (const hw_module_t **)&gr->gralloc_module);\n'
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_HW_MODULE err=%d module=%p name=%s author=%s api=%u", '
+    r'\g<i>K60_V4_LOG("stage=QCOM_HW_MODULE err=%d module=%p name=%s author=%s api=%u", '
     r'err, (void *)gr->gralloc_module, '
     r'gr->gralloc_module && gr->gralloc_module->name ? gr->gralloc_module->name : "(null)", '
     r'gr->gralloc_module && gr->gralloc_module->author ? gr->gralloc_module->author : "(null)", '
@@ -555,26 +565,26 @@ q = sub_once(
     q,
     r"^(?P<i>[ \t]*)if \(!match\)\s*\n(?P=i)   goto fail;",
     r'\g<i>if (!match) {\n'
-    r'\g<i>   mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_MODULE_MATCH result=0 name=%s author=%s", '
+    r'\g<i>   K60_V4_LOG("stage=QCOM_MODULE_MATCH result=0 name=%s author=%s", '
     r'gr->gralloc_module->name ? gr->gralloc_module->name : "(null)", '
     r'gr->gralloc_module->author ? gr->gralloc_module->author : "(null)");\n'
     r'\g<i>   goto fail;\n'
     r'\g<i>}\n'
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_MODULE_MATCH result=1");',
+    r'\g<i>K60_V4_LOG("stage=QCOM_MODULE_MATCH result=1");',
     "QCOM module identity result"
 )
 q = sub_once(
     q,
     r"^(?P<i>[ \t]*)err = gralloc1_open\(gr->gralloc_module, &gr->gralloc1_device\);$",
     r'\g<i>err = gralloc1_open(gr->gralloc_module, &gr->gralloc1_device);\n'
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_GRALLOC1_OPEN err=%d device=%p", '
+    r'\g<i>K60_V4_LOG("stage=QCOM_GRALLOC1_OPEN err=%d device=%p", '
     r'err, (void *)gr->gralloc1_device);',
     "QCOM gralloc1_open result"
 )
 q = sub_once(
     q,
     r"^(?P<i>[ \t]*)if \(!gr->perform\)\s*\n(?P=i)   goto fail;",
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_PERFORM_CALLBACK available=%d", '
+    r'\g<i>K60_V4_LOG("stage=QCOM_PERFORM_CALLBACK available=%d", '
     r'gr->perform != NULL);\n'
     r'\g<i>if (!gr->perform)\n'
     r'\g<i>   goto fail;',
@@ -588,7 +598,7 @@ q = sub_once(
     r'\g<i>                    QCOM_GRALLOC_PROBE_WIDTH,\n'
     r'\g<i>                    QCOM_GRALLOC_PROBE_FORMAT,\n'
     r'\g<i>                    &out_stride);\n'
-    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_STRIDE_PROBE err=%d out_stride=%d", '
+    r'\g<i>K60_V4_LOG("stage=QCOM_STRIDE_PROBE err=%d out_stride=%d", '
     r'err, out_stride);',
     "QCOM stride probe result"
 )
