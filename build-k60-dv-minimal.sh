@@ -204,10 +204,14 @@ old = """   ret = gr->perform(gr->perform_handle,
                      GRALLOC_MODULE_PERFORM_GET_YUV_PLANE_INFO,
                      hnd->handle, &ycbcr);
 """
-new = old + """   if (hnd->hal_format == 0x124)
-      mesa_loge("K60_DV_AHB_DIAG_V1 stage=YUV_PLANE_QUERY ret=%d y=%p cb=%p cr=%p ystride=%zu cstride=%zu chroma_step=%zu",
-                ret, ycbcr.y, ycbcr.cb, ycbcr.cr, ycbcr.ystride,
-                ycbcr.cstride, ycbcr.chroma_step);
+new = old + """   if (hnd->hal_format == 0x124) {
+      if (ret == 0)
+         mesa_loge("K60_DV_AHB_DIAG_V1 stage=YUV_PLANE_QUERY ret=0 y=%p cb=%p cr=%p ystride=%zu cstride=%zu chroma_step=%zu",
+                   (void *)ycbcr.y, (void *)ycbcr.cb, (void *)ycbcr.cr,
+                   ycbcr.ystride, ycbcr.cstride, ycbcr.chroma_step);
+      else
+         mesa_loge("K60_DV_AHB_DIAG_V1 stage=YUV_PLANE_QUERY ret=%d", ret);
+   }
 """
 if s.count(old) != 1:
     raise SystemExit(f"YUV query anchor mismatch: {s.count(old)}")
@@ -217,11 +221,15 @@ old = """   ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);
       return ret;
 """
 new = """   ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);
-   if (hnd->hal_format == 0x124)
-      mesa_loge("K60_DV_AHB_DIAG_V1 stage=YCBCR_DECODE ret=%d fourcc=0x%x planes=%d offsets=%d,%d,%d strides=%d,%d,%d",
-                ret, out->drm_fourcc, out->num_planes,
-                out->offsets[0], out->offsets[1], out->offsets[2],
-                out->strides[0], out->strides[1], out->strides[2]);
+   if (hnd->hal_format == 0x124) {
+      if (ret == 0)
+         mesa_loge("K60_DV_AHB_DIAG_V1 stage=YCBCR_DECODE ret=0 fourcc=0x%x planes=%u offsets=%zu,%zu,%zu strides=%u,%u,%u",
+                   out->drm_fourcc, out->num_planes,
+                   out->offsets[0], out->offsets[1], out->offsets[2],
+                   out->strides[0], out->strides[1], out->strides[2]);
+      else
+         mesa_loge("K60_DV_AHB_DIAG_V1 stage=YCBCR_DECODE ret=%d", ret);
+   }
    if (ret)
       return ret;
 """
