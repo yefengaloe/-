@@ -135,6 +135,53 @@ p.write_text(s, encoding="utf-8")
 print("QCOM_P010_LEGACY_FD0_GUARD=PASS (HAL 0x124, P010, 2 logical planes, FD0 only)")
 PYQCOM
 
+# 2.2. Preserve the exact QCOM DX modifier for HAL 0x124.
+# Mapper4 inspection on the target reports QCOM_COMPRESSED | QCOM_DX for
+# HAL_PIXEL_FORMAT_YCbCr_420_P010_UBWC. The legacy QCOM provider previously
+# exposed only QCOM_COMPRESSED, silently dropping the DX bit before Vulkan
+# AHB import. Scope this correction to HAL 0x124 only.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" <<'PYDX'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+include = '#include "drm-uapi/drm_fourcc.h"\n'
+if s.count(include) != 1:
+    raise SystemExit(f"QCOM DX include anchor mismatch: {s.count(include)}")
+if "#ifndef DRM_FORMAT_MOD_QCOM_DX" not in s:
+    s = s.replace(
+        include,
+        include + '#ifndef DRM_FORMAT_MOD_QCOM_DX\n#define DRM_FORMAT_MOD_QCOM_DX fourcc_mod_code(QCOM, 0x2)\n#endif\n',
+        1,
+    )
+old = """   if (!err && out_flag)
+      out->modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
+   else
+      out->modifier = DRM_FORMAT_MOD_LINEAR;
+"""
+new = """   if (!err && out_flag) {
+      out->modifier = DRM_FORMAT_MOD_QCOM_COMPRESSED;
+      if (hnd->hal_format == 0x124)
+         out->modifier |= DRM_FORMAT_MOD_QCOM_DX;
+   } else {
+      /* HAL 0x124 is P010_UBWC. Never silently reinterpret it as linear. */
+      if (hnd->hal_format == 0x124) {
+         mesa_loge("HAL 0x124 P010_UBWC did not report UBWC metadata");
+         return -EINVAL;
+      }
+      out->modifier = DRM_FORMAT_MOD_LINEAR;
+   }
+"""
+if s.count(old) != 1:
+    raise SystemExit(f"QCOM UBWC modifier assignment anchor mismatch: {s.count(old)}")
+s = s.replace(old, new, 1)
+if s.count("out->modifier |= DRM_FORMAT_MOD_QCOM_DX") != 1:
+    raise SystemExit("QCOM DX modifier patch validation failed")
+p.write_text(s, encoding="utf-8")
+print("QCOM_P010_UBWC_DX_MODIFIER=PASS (HAL 0x124 only; non-UBWC fallback rejected)")
+PYDX
+
+grep -q 'out->modifier |= DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" || die "QCOM HAL 0x124 DX modifier propagation missing"
+
 # 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
 PATCH="$WORK/mesa-mr-45721.patch"
 curl -fL --retry 3 --retry-delay 2 "$P010_MR_PATCH" -o "$PATCH"
@@ -484,7 +531,7 @@ Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; 
-QCOM HAL 0x124 uses the legacy Gralloc P010 path with an explicit FD0-only guard for its two logical planes; FD1 remains private metadata. No four-plane Mapper4 remapping or FDL offset rewrite is applied.
+QCOM HAL 0x124 uses the legacy Gralloc P010 path with an explicit FD0-only guard for its two logical planes; FD1 remains private metadata. For HAL 0x124 only, the legacy provider now preserves QCOM_COMPRESSED|QCOM_DX and refuses a silent linear fallback when UBWC is not reported. No global Mapper4 provider or FDL offset rewrite is applied.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
