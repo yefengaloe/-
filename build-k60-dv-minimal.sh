@@ -223,7 +223,7 @@ old = """   ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);
 new = """   ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);
    if (hnd->hal_format == 0x124) {
       if (ret == 0)
-         mesa_loge("K60_DV_AHB_DIAG_V1 stage=YCBCR_DECODE ret=0 fourcc=0x%x planes=%u offsets=%zu,%zu,%zu strides=%u,%u,%u",
+         mesa_loge("K60_DV_AHB_DIAG_V1 stage=YCBCR_DECODE ret=0 fourcc=0x%x planes=%u offsets=%d,%d,%d strides=%u,%u,%u",
                    out->drm_fourcc, out->num_planes,
                    out->offsets[0], out->offsets[1], out->offsets[2],
                    out->strides[0], out->strides[1], out->strides[2]);
