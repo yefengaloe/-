@@ -182,6 +182,58 @@ PYDX
 
 grep -q 'out->modifier |= DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" || die "QCOM HAL 0x124 DX modifier propagation missing"
 
+
+# 2.3. Diagnostic-only instrumentation for HAL 0x124. This does not alter
+# return values, metadata, plane layout, provider order, or import behavior.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" <<'PYDIAG'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old = """   err = gr->perform(gr->perform_handle, GRALLOC_MODULE_PERFORM_GET_UBWC_FLAG,
+                     hnd->handle, &out_flag);
+"""
+new = old + """   if (hnd->hal_format == 0x124)
+      mesa_loge("K60_DV_AHB_DIAG_V1 stage=UBWC_QUERY err=%d out_flag=%d numFds=%d numInts=%d pixel_stride=%d",
+                err, out_flag, hnd->handle ? hnd->handle->numFds : -1,
+                hnd->handle ? hnd->handle->numInts : -1, hnd->pixel_stride);
+"""
+if s.count(old) != 1:
+    raise SystemExit(f"UBWC query anchor mismatch: {s.count(old)}")
+s = s.replace(old, new, 1)
+old = """   ret = gr->perform(gr->perform_handle,
+                     GRALLOC_MODULE_PERFORM_GET_YUV_PLANE_INFO,
+                     hnd->handle, &ycbcr);
+"""
+new = old + """   if (hnd->hal_format == 0x124)
+      mesa_loge("K60_DV_AHB_DIAG_V1 stage=YUV_PLANE_QUERY ret=%d y=%p cb=%p cr=%p ystride=%zu cstride=%zu chroma_step=%zu",
+                ret, ycbcr.y, ycbcr.cb, ycbcr.cr, ycbcr.ystride,
+                ycbcr.cstride, ycbcr.chroma_step);
+"""
+if s.count(old) != 1:
+    raise SystemExit(f"YUV query anchor mismatch: {s.count(old)}")
+s = s.replace(old, new, 1)
+old = """   ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);
+   if (ret)
+      return ret;
+"""
+new = """   ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);
+   if (hnd->hal_format == 0x124)
+      mesa_loge("K60_DV_AHB_DIAG_V1 stage=YCBCR_DECODE ret=%d fourcc=0x%x planes=%d offsets=%d,%d,%d strides=%d,%d,%d",
+                ret, out->drm_fourcc, out->num_planes,
+                out->offsets[0], out->offsets[1], out->offsets[2],
+                out->strides[0], out->strides[1], out->strides[2]);
+   if (ret)
+      return ret;
+"""
+if s.count(old) != 1:
+    raise SystemExit(f"YCBCR decode anchor mismatch: {s.count(old)}")
+s = s.replace(old, new, 1)
+if s.count("K60_DV_AHB_DIAG_V1") != 3:
+    raise SystemExit("Diagnostic marker count mismatch")
+p.write_text(s, encoding="utf-8")
+print("K60_DV_AHB_DIAG_V1=PASS (QCOM UBWC query, YUV query, YCbCr decode only; no behavior changes)")
+PYDIAG
+
 # 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
 PATCH="$WORK/mesa-mr-45721.patch"
 curl -fL --retry 3 --retry-delay 2 "$P010_MR_PATCH" -o "$PATCH"
