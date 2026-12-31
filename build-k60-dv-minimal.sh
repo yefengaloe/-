@@ -689,6 +689,8 @@ allowed = {
     "src/freedreno/fdl/fd6_view.cc",
     "src/util/u_gralloc/u_gralloc_internal.c",
     "src/util/u_gralloc/u_gralloc_qcom.c",
+    "src/util/u_gralloc/u_gralloc.c",  # V4 provider selection and callback tracing
+    "src/util/u_gralloc/u_gralloc_fallback.c",  # V4 fallback failure tracing
     "src/vulkan/runtime/vk_android.c",  # diagnostic-only AHB import tracing
 }
 if actual != allowed:
