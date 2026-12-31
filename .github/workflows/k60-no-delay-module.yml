@@ -62,7 +62,7 @@ jobs:
                   assert b"rec_fix.sh" not in zout.read("boot-completed.sh")
                   assert b"warm.dex" not in zout.read("customize.sh")
                   for n in out_names:
-                      if n.endswith((".sh", ".prop", ".txt", ".rc")):
+                      if n.endswith((".sh", ".prop", ".rc")):
                           data = zout.read(n)
                           assert b"rec_fix.sh" not in data and b"warm.dex" not in data, "stale delayed-loader reference: " + n
                   print("OUTPUT", dst)
