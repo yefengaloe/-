@@ -257,6 +257,13 @@ python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PYAHB'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
+# Use Android's native logger directly so this diagnostic is independent of
+# Mesa's configurable logger backend. The same liblog dependency is already
+# required by Mesa's Android logger implementation.
+include_anchor = '#include "vk_android.h"\\n'
+if s.count(include_anchor) != 1:
+    raise SystemExit(f"Android logger include anchor mismatch: {s.count(include_anchor)}")
+s = s.replace(include_anchor, include_anchor + '\\n#include <android/log.h>\\n#define K60_AHB_DIAG(...) \\\\n   __android_log_print(ANDROID_LOG_ERROR, "K60_DV_AHB_DIAG_V3", __VA_ARGS__)\\n', 1)
 repls = [
 ("""   AHardwareBuffer_describe(buffer, &desc);
 
@@ -346,18 +353,92 @@ for old, new in repls:
     if count != 1:
         raise SystemExit("AHB instrumentation anchor mismatch (%d): %s" % (count, old[:100]))
     s=s.replace(old,new,1)
+
+# Route all previous V2 stage records through Android liblog directly.
+s = s.replace('mesa_loge("K60_DV_AHB_DIAG_V2 ', 'K60_AHB_DIAG("K60_DV_AHB_DIAG_V3 ')
+
+# Mark the exported common API entry before any pNext parsing. This answers
+# whether Skia's vkGetAndroidHardwareBufferPropertiesANDROID call reaches us.
+api_anchor = """VkResult
+vk_common_GetAndroidHardwareBufferPropertiesANDROID(
+   VkDevice device_h, const struct AHardwareBuffer *buffer,
+   VkAndroidHardwareBufferPropertiesANDROID *pProperties)
+{
+   VK_FROM_HANDLE(vk_device, device, device_h);"""
+api_replacement = """VkResult
+vk_common_GetAndroidHardwareBufferPropertiesANDROID(
+   VkDevice device_h, const struct AHardwareBuffer *buffer,
+   VkAndroidHardwareBufferPropertiesANDROID *pProperties)
+{
+   AHardwareBuffer_Desc k60_api_desc;
+   AHardwareBuffer_describe(buffer, &k60_api_desc);
+   const bool k60_api_diag = k60_api_desc.format == 0x124;
+   if (k60_api_diag) {
+      const native_handle_t *k60_api_handle = AHardwareBuffer_getNativeHandle(buffer);
+      K60_AHB_DIAG("K60_DV_AHB_DIAG_V3 stage=API_ENTRY width=%u height=%u layers=%u format=0x%x stride=%u usage=0x%" PRIx64 " handle=%p numFds=%d pNext=%p",
+                   k60_api_desc.width, k60_api_desc.height, k60_api_desc.layers,
+                   k60_api_desc.format, k60_api_desc.stride, k60_api_desc.usage,
+                   (const void *)k60_api_handle,
+                   k60_api_handle ? k60_api_handle->numFds : -1,
+                   pProperties ? pProperties->pNext : NULL);
+   }
+
+   VK_FROM_HANDLE(vk_device, device, device_h);"""
+if s.count(api_anchor) != 1:
+    raise SystemExit(f"AHB API entry anchor mismatch: {s.count(api_anchor)}")
+s = s.replace(api_anchor, api_replacement, 1)
+
+query_anchor = """   if (format_prop2) {
+      result = get_ahb_buffer_format_properties2(device, buffer, format_prop2);
+      if (result != VK_SUCCESS)
+         return result;
+   }"""
+query_replacement = """   if (k60_api_diag)
+      K60_AHB_DIAG("K60_DV_AHB_DIAG_V3 stage=QUERY_CHAIN format1=%d format2=%d resolve=%d",
+                   format_prop != NULL, format_prop2 != NULL, format_resolve != NULL);
+   if (format_prop2) {
+      result = get_ahb_buffer_format_properties2(device, buffer, format_prop2);
+      if (k60_api_diag)
+         K60_AHB_DIAG("K60_DV_AHB_DIAG_V3 stage=FORMAT_PROPERTIES ret=%d", result);
+      if (result != VK_SUCCESS)
+         return result;
+   }"""
+if s.count(query_anchor) != 1:
+    raise SystemExit(f"AHB format query anchor mismatch: {s.count(query_anchor)}")
+s = s.replace(query_anchor, query_replacement, 1)
+
+# Mark the later layout callback too: Skia can pass the properties query and
+# still fail while Turnip constructs/imports the explicit DRM image layout.
+layout_anchor = """   AHardwareBuffer_describe(ahardware_buffer, &description);
+
+   struct u_gralloc_buffer_handle gr_handle = {"""
+layout_replacement = """   AHardwareBuffer_describe(ahardware_buffer, &description);
+   if (description.format == 0x124)
+      K60_AHB_DIAG("K60_DV_AHB_DIAG_V3 stage=AHB_LAYOUT_ENTRY width=%u height=%u format=0x%x stride=%u",
+                   description.width, description.height, description.format,
+                   description.stride);
+
+   struct u_gralloc_buffer_handle gr_handle = {"""
+if s.count(layout_anchor) != 1:
+    raise SystemExit(f"AHB layout anchor mismatch: {s.count(layout_anchor)}")
+s = s.replace(layout_anchor, layout_replacement, 1)
+
 required={
-"K60_DV_AHB_DIAG_V2 stage=AHB_DESC": 1,
-"K60_DV_AHB_DIAG_V2 stage=BASIC_INFO": 2,
-"K60_DV_AHB_DIAG_V2 stage=COLOR_INFO": 2,
-"K60_DV_AHB_DIAG_V2 stage=FD_PROPERTIES": 2,
+"K60_DV_AHB_DIAG_V3 stage=API_ENTRY": 1,
+"K60_DV_AHB_DIAG_V3 stage=QUERY_CHAIN": 1,
+"K60_DV_AHB_DIAG_V3 stage=FORMAT_PROPERTIES": 1,
+"K60_DV_AHB_DIAG_V3 stage=AHB_DESC": 1,
+"K60_DV_AHB_DIAG_V3 stage=BASIC_INFO": 2,
+"K60_DV_AHB_DIAG_V3 stage=COLOR_INFO": 2,
+"K60_DV_AHB_DIAG_V3 stage=FD_PROPERTIES": 2,
+"K60_DV_AHB_DIAG_V3 stage=AHB_LAYOUT_ENTRY": 1,
 }
 for marker, expected in required.items():
     count=s.count(marker)
     if count != expected:
         raise SystemExit("diagnostic marker count mismatch for %s: expected %d, got %d" % (marker, expected, count))
 p.write_text(s,encoding="utf-8")
-print("K60_DV_AHB_DIAG_V2=PASS (AHB description, basic info, color info, FD properties)")
+print("K60_DV_AHB_DIAG_V3=PASS (direct Android log; API entry, format query, Gralloc stages, FD properties, layout entry)")
 PYAHB
 
 # 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
