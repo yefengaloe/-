@@ -437,7 +437,13 @@ required = {
     "src/freedreno/fdl/fd6_format_table.c",
     "src/freedreno/fdl/fd6_view.cc",
 }
-expected = required | {"src/freedreno/common/freedreno_devices.py"}
+expected = required | {
+    "src/freedreno/common/freedreno_devices.py",
+    "src/util/u_gralloc/u_gralloc.c",
+    "src/util/u_gralloc/u_gralloc_imapper4_api.cpp",
+    "src/util/u_gralloc/u_gralloc_internal.c",
+    "src/util/u_gralloc/u_gralloc_qcom.c",
+}
 missing = sorted(expected - changed)
 unexpected = sorted(changed - expected)
 if missing or unexpected:
@@ -456,7 +462,7 @@ for rel, tokens in checks.items():
     for token in tokens:
         if token not in data:
             raise SystemExit(f"MR !45721 content validation failed: {rel}: {token}")
-print("MR !45721 validation OK: 8 patch files + FD730 Gen1 quirk source file; P010 hardware/Vulkan handling markers present.")
+print("Mesa source validation OK: 8 MR files + 5 scoped Gralloc/FD730 source files; P010 hardware/Vulkan markers present.")
 PY
 
 
