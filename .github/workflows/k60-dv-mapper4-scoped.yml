@@ -1,0 +1,45 @@
+name: K60 scoped HAL 0x124 Mapper4 Dolby Vision build
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "build-k60-dv-mapper4-scoped.sh"
+      - ".github/workflows/k60-dv-mapper4-scoped.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-scoped-mapper4:
+    name: Mesa 27 / Android 15 / HAL 0x124-only Mapper4
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout scoped build recipe
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git curl unzip zip ninja-build flex bison \
+            glslang-tools pkg-config python3-pip patchelf file
+          python3 -m pip install --user --break-system-packages \
+            meson mako pyyaml packaging
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build scoped HAL 0x124 Mapper4 driver
+        run: bash ./build-k60-dv-mapper4-scoped.sh
+
+      - name: Upload isolated test artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: K60-DV-Scoped-HAL0124-Mapper4
+          path: |
+            out-dv-mapper4-scoped/vulkan.adreno.so
+            out-dv-mapper4-scoped/K60_Turnip_P010_Mesa27.0_8e3d04e.zip
+            out-dv-mapper4-scoped/build-info.txt
+          if-no-files-found: error
+          retention-days: 14
