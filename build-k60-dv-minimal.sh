@@ -452,11 +452,13 @@ f = f_path.read_text(encoding="utf-8")
 q = q_path.read_text(encoding="utf-8")
 
 # Direct Android liblog avoids dependence on Mesa's logger routing.
+nl = chr(10)
 for path, source in ((u_path, u), (f_path, f), (q_path, q)):
+    define = '#define K60_V4_LOG(...) __android_log_print(ANDROID_LOG_ERROR, "K60_DV_AHB_DIAG_V4", __VA_ARGS__)'
     if "#include <android/log.h>" not in source:
-        source = '#include <android/log.h>\n#define K60_V4_LOG(...) __android_log_print(ANDROID_LOG_ERROR, "K60_DV_AHB_DIAG_V4", __VA_ARGS__)\n' + source
+        source = '#include <android/log.h>' + nl + define + nl + source
     else:
-        source = source.replace("#include <android/log.h>", '#include <android/log.h>\n#define K60_V4_LOG(...) __android_log_print(ANDROID_LOG_ERROR, "K60_DV_AHB_DIAG_V4", __VA_ARGS__)', 1)
+        source = source.replace("#include <android/log.h>", "#include <android/log.h>" + nl + define, 1)
     if path == u_path: u = source
     elif path == f_path: f = source
     else: q = source
