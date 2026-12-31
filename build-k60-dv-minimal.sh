@@ -251,6 +251,113 @@ p.write_text(s, encoding="utf-8")
 print("K60_DV_AHB_DIAG_V1=PASS (three independent stage markers; no behavior changes)")
 PYDIAG
 
+# 2.4. Trace the real AHB path inside Mesa Vulkan runtime. This is diagnostic
+# only: no format, modifier, memory, or return-value behavior is changed.
+python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PYAHB'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+repls = [
+("""   AHardwareBuffer_describe(buffer, &desc);
+
+   /* Verify description. */""",
+"""   AHardwareBuffer_describe(buffer, &desc);
+   const bool k60_diag = desc.format == 0x124;
+   if (k60_diag)
+      mesa_loge("K60_DV_AHB_DIAG_V2 stage=AHB_DESC width=%u height=%u layers=%u format=0x%x stride=%u usage=0x%" PRIx64,
+                desc.width, desc.height, desc.layers, desc.format,
+                desc.stride, desc.usage);
+
+   /* Verify description. */"""),
+("""   if (!gpu_usage)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;""",
+"""   if (!gpu_usage) {
+      if (k60_diag)
+         mesa_loge("K60_DV_AHB_DIAG_V2 stage=GPU_USAGE result=FAIL usage=0x%" PRIx64, desc.usage);
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }"""),
+("""   if (desc.layers > 1)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE_KHR;""",
+"""   if (desc.layers > 1) {
+      if (k60_diag)
+         mesa_loge("K60_DV_AHB_DIAG_V2 stage=LAYERS result=FAIL layers=%u", desc.layers);
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE_KHR;
+   }"""),
+("""   if (u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc(), &gr_handle,
+                                       &info) != 0) {
+      mesa_loge("Failed to get u_gralloc_buffer_basic_info");
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }""",
+"""   int basic_ret = u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc(), &gr_handle,
+                                                   &info);
+   if (k60_diag) {
+      if (basic_ret == 0)
+         mesa_loge("K60_DV_AHB_DIAG_V2 stage=BASIC_INFO ret=0 fourcc=0x%x modifier=0x%" PRIx64 " planes=%u offsets=%" PRIu64 ",%" PRIu64 ",%" PRIu64 ",%" PRIu64 " strides=%u,%u,%u,%u",
+                   info.drm_fourcc, info.modifier, info.num_planes,
+                   info.offsets[0], info.offsets[1], info.offsets[2], info.offsets[3],
+                   info.strides[0], info.strides[1], info.strides[2], info.strides[3]);
+      else
+         mesa_loge("K60_DV_AHB_DIAG_V2 stage=BASIC_INFO ret=%d", basic_ret);
+   }
+   if (basic_ret != 0) {
+      mesa_loge("Failed to get u_gralloc_buffer_basic_info");
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }"""),
+("""   if (u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(), &gr_handle,
+                                       &color_info) != 0) {
+      mesa_loge("Failed to get u_gralloc_buffer_color_info");
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }""",
+"""   int color_ret = u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(), &gr_handle,
+                                                   &color_info);
+   if (k60_diag) {
+      if (color_ret == 0)
+         mesa_loge("K60_DV_AHB_DIAG_V2 stage=COLOR_INFO ret=0 colorspace=%d range=%d h_siting=%d v_siting=%d",
+                   color_info.yuv_color_space, color_info.sample_range,
+                   color_info.horizontal_siting, color_info.vertical_siting);
+      else
+         mesa_loge("K60_DV_AHB_DIAG_V2 stage=COLOR_INFO ret=%d", color_ret);
+   }
+   if (color_ret != 0) {
+      mesa_loge("Failed to get u_gralloc_buffer_color_info");
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }"""),
+("""   result = device->dispatch_table.GetMemoryFdPropertiesKHR(
+      device_h, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, handle->data[0],
+      &fd_props);
+   if (result != VK_SUCCESS)
+      return result;""",
+"""   result = device->dispatch_table.GetMemoryFdPropertiesKHR(
+      device_h, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT, handle->data[0],
+      &fd_props);
+   if (handle && handle->numFds > 0) {
+      AHardwareBuffer_Desc diag_desc;
+      AHardwareBuffer_describe(buffer, &diag_desc);
+      if (diag_desc.format == 0x124)
+         mesa_loge("K60_DV_AHB_DIAG_V2 stage=FD_PROPERTIES ret=%d fd0=%d numFds=%d allocationSize=%" PRIu64 " memoryTypeBits=0x%x",
+                   result, handle->data[0], handle->numFds,
+                   pProperties->allocationSize, fd_props.memoryTypeBits);
+   }
+   if (result != VK_SUCCESS)
+      return result;""")
+]
+for old, new in repls:
+    count=s.count(old)
+    if count != 1:
+        raise SystemExit("AHB instrumentation anchor mismatch (%d): %s" % (count, old[:100]))
+    s=s.replace(old,new,1)
+required=[
+"K60_DV_AHB_DIAG_V2 stage=AHB_DESC",
+"K60_DV_AHB_DIAG_V2 stage=BASIC_INFO",
+"K60_DV_AHB_DIAG_V2 stage=COLOR_INFO",
+"K60_DV_AHB_DIAG_V2 stage=FD_PROPERTIES",
+]
+for marker in required:
+    if s.count(marker)!=1: raise SystemExit("missing diagnostic marker "+marker)
+p.write_text(s,encoding="utf-8")
+print("K60_DV_AHB_DIAG_V2=PASS (AHB description, basic info, color info, FD properties)")
+PYAHB
+
 # 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
 PATCH="$WORK/mesa-mr-45721.patch"
 curl -fL --retry 3 --retry-delay 2 "$P010_MR_PATCH" -o "$PATCH"
