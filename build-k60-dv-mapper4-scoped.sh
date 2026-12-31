@@ -42,6 +42,32 @@ ACTUAL="$(git -C "$MESA" rev-parse HEAD)"
 [[ "$ACTUAL" == "$MESA_REF" ]] || die "Mesa ref mismatch: $ACTUAL"
 echo "BASE_COMMIT=$ACTUAL"
 
+# 1.1. Preserve the previously validated FD730 Gen1 shader capability quirk
+# from baseline d625286f... . Apply it at Mesa source level rather than
+# reusing the old binary offsets, which are not stable after this rebuild.
+python3 - "$MESA/src/freedreno/common/freedreno_devices.py" <<'PYFD730'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+gpu = 'GPUId(chip_id=0x07030001, name="FD730")'
+if s.count(gpu) != 1:
+    raise SystemExit(f"FD730 device anchor mismatch: {s.count(gpu)}")
+start = s.index(gpu)
+needle = '[a7xx_base, a7xx_gen1],'
+pos = s.find(needle, start)
+if pos < 0:
+    raise SystemExit("FD730 GPUProps list anchor missing")
+next_gpu = s.find('add_gpus([', start + len(gpu))
+if next_gpu >= 0 and pos > next_gpu:
+    raise SystemExit("FD730 property list crossed into the next GPU entry")
+replacement = '[a7xx_base, a7xx_gen1, GPUProps(has_scalar_predicates=False, has_early_preamble=False)],'
+s = s[:pos] + replacement + s[pos + len(needle):]
+if s.count(replacement) != 1:
+    raise SystemExit("FD730 Gen1 quirk source validation failed")
+p.write_text(s, encoding="utf-8")
+print("FD730_GEN1_QUIRK=PASS (has_scalar_predicates=False, has_early_preamble=False)")
+PYFD730
+
 # 2. Stage 1: teach Mesa's Qualcomm gralloc path that both QCOM P010 HAL
 # formats (including UBWC 0x124) are semiplanar DRM_FORMAT_P010. Do not
 # overwrite modifier metadata; the QCOM perform() query remains authoritative.
@@ -882,6 +908,7 @@ ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
 Gralloc: format-aware AUTO dispatcher; HAL 0x124 uses lazy IMapper4 metadata, all other HAL formats use Mesa upstream fallback. No global provider reorder. Android platform libc++.so linked for std::__1 ABI.
 Mesa commit: $ACTUAL
+FD730 Gen1 quirk: has_scalar_predicates=False; has_early_preamble=False (source-level equivalent of baseline d625286f).
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled.
