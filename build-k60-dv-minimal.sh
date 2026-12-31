@@ -441,10 +441,10 @@ p.write_text(s,encoding="utf-8")
 print("K60_DV_AHB_DIAG_V3=PASS (direct Android log; API entry, format query, Gralloc stages, FD properties, layout entry)")
 # 2.4. V4 diagnostics: identify the selected Gralloc provider and the exact
 # fallback failure point. Diagnostic-only; no provider order or return values change.
-python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" "$MESA/src/util/u_gralloc/u_gralloc_fallback.c" <<'PYV4'
+python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" "$MESA/src/util/u_gralloc/u_gralloc_fallback.c" "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" <<'PYV4'
 import pathlib, re, sys
 
-u_path, f_path = map(pathlib.Path, sys.argv[1:])
+u_path, f_path, q_path = map(pathlib.Path, sys.argv[1:])
 u = u_path.read_text(encoding="utf-8")
 f = f_path.read_text(encoding="utf-8")
 
@@ -534,7 +534,64 @@ f = sub_once(
     "fallback YCbCr decode marker"
 )
 f_path.write_text(f, encoding="utf-8")
-print("K60_DV_AHB_DIAG_V4=PASS (provider selection/callback + fallback FD/lock/decode stages)")
+
+# Explain why the QCOM provider is accepted or rejected during initialization.
+q = q_path.read_text(encoding="utf-8")
+q = sub_once(
+    q,
+    r"(?s)^(?P<i>[ \t]*)err = hw_get_module\(GRALLOC_HARDWARE_MODULE_ID,\s*\n(?P=i)\\s*\(const hw_module_t \*\*\)&gr->gralloc_module\);",
+    r'\g<i>err = hw_get_module(GRALLOC_HARDWARE_MODULE_ID,\n'
+    r'\g<i>                    (const hw_module_t **)&gr->gralloc_module);\n'
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_HW_MODULE err=%d module=%p name=%s author=%s api=%u", '
+    r'err, (void *)gr->gralloc_module, '
+    r'gr->gralloc_module && gr->gralloc_module->name ? gr->gralloc_module->name : "(null)", '
+    r'gr->gralloc_module && gr->gralloc_module->author ? gr->gralloc_module->author : "(null)", '
+    r'gr->gralloc_module ? gr->gralloc_module->module_api_version : 0);',
+    "QCOM hw_get_module result"
+)
+q = sub_once(
+    q,
+    r"^(?P<i>[ \t]*)if \(!match\)\s*\n(?P=i)   goto fail;",
+    r'\g<i>if (!match) {\n'
+    r'\g<i>   mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_MODULE_MATCH result=0 name=%s author=%s", '
+    r'gr->gralloc_module->name ? gr->gralloc_module->name : "(null)", '
+    r'gr->gralloc_module->author ? gr->gralloc_module->author : "(null)");\n'
+    r'\g<i>   goto fail;\n'
+    r'\g<i>}\n'
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_MODULE_MATCH result=1");',
+    "QCOM module identity result"
+)
+q = sub_once(
+    q,
+    r"^(?P<i>[ \t]*)err = gralloc1_open\(gr->gralloc_module, &gr->gralloc1_device\);$",
+    r'\g<i>err = gralloc1_open(gr->gralloc_module, &gr->gralloc1_device);\n'
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_GRALLOC1_OPEN err=%d device=%p", '
+    r'err, (void *)gr->gralloc1_device);',
+    "QCOM gralloc1_open result"
+)
+q = sub_once(
+    q,
+    r"^(?P<i>[ \t]*)if \(!gr->perform\)\s*\n(?P=i)   goto fail;",
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_PERFORM_CALLBACK available=%d", '
+    r'gr->perform != NULL);\n'
+    r'\g<i>if (!gr->perform)\n'
+    r'\g<i>   goto fail;',
+    "QCOM perform callback result"
+)
+q = sub_once(
+    q,
+    r"(?s)^(?P<i>[ \t]*)err = gr->perform\(gr->perform_handle,\s*\n(?P=i)\\s*GRALLOC_MODULE_PERFORM_GET_STRIDE,\s*\n(?P=i)\\s*QCOM_GRALLOC_PROBE_WIDTH,\s*\n(?P=i)\\s*QCOM_GRALLOC_PROBE_FORMAT,\s*\n(?P=i)\\s*&out_stride\);",
+    r'\g<i>err = gr->perform(gr->perform_handle,\n'
+    r'\g<i>                    GRALLOC_MODULE_PERFORM_GET_STRIDE,\n'
+    r'\g<i>                    QCOM_GRALLOC_PROBE_WIDTH,\n'
+    r'\g<i>                    QCOM_GRALLOC_PROBE_FORMAT,\n'
+    r'\g<i>                    &out_stride);\n'
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=QCOM_STRIDE_PROBE err=%d out_stride=%d", '
+    r'err, out_stride);',
+    "QCOM stride probe result"
+)
+q_path.write_text(q, encoding="utf-8")
+print("K60_DV_AHB_DIAG_V4=PASS (provider selection/callback + fallback FD/lock/decode + QCOM init rejection reasons)")
 PYV4
 
 PYAHB
