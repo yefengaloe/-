@@ -26,7 +26,7 @@ jobs:
           replacements = {}
           with zipfile.ZipFile(src, "r") as zin:
               names = zin.namelist()
-          original = {n: zin.read(n) for n in names}
+              original = {n: zin.read(n) for n in names}
               assert "boot-completed.sh" in names
               assert "customize.sh" in names
               assert "post-fs-data.sh" in names
