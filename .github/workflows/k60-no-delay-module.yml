@@ -78,3 +78,4 @@ jobs:
           path: out/K60_Module_No_Delayed_Loading.zip
           if-no-files-found: error
           retention-days: 14
+# Isolated packaging test: no driver binary or early mount modifications.
