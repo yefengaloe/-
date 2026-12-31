@@ -25,7 +25,8 @@ jobs:
           remove = {"rec_fix.sh", "warm.dex"}
           replacements = {}
           with zipfile.ZipFile(src, "r") as zin:
-              names = zin.namelist()\n    original = {n: zin.read(n) for n in names}
+              names = zin.namelist()
+          original = {n: zin.read(n) for n in names}
               assert "boot-completed.sh" in names
               assert "customize.sh" in names
               assert "post-fs-data.sh" in names
@@ -53,7 +54,8 @@ jobs:
               # Validate output and ensure only the intended files/lines changed.
               with zipfile.ZipFile(dst, "r") as zout:
                   out_names = zout.namelist()
-                  assert zout.testzip() is None, "output ZIP integrity failure"\n      assert not (remove & set(out_names)), "delayed helper files remain"
+                  assert zout.testzip() is None, "output ZIP integrity failure"
+                  assert not (remove & set(out_names)), "delayed helper files remain"
                   assert zout.read("post-fs-data.sh") == original["post-fs-data.sh"], "early Turnip mount changed"
                   assert zout.read("turnip/vulkan.adreno.so") == original["turnip/vulkan.adreno.so"], "driver binary changed"
                   assert launch.encode() not in zout.read("boot-completed.sh")
