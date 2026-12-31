@@ -279,6 +279,28 @@ git -C "$MESA" diff --check
 echo "K60_HYBRID_GRALLOC_PATCH=PASS"
 
 
+# 3.4. Do not reinterpret later AIDL ChromaSiting values in the Android 15
+# Mapper4 path. Mesa's API-level guard includes values absent from the Android
+# 15 VNDK v34 AIDL v4 headers; remove that later-AIDL-only switch block and let
+# unknown values take Mesa's existing neutral 0.5/0.5 default.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PY'
+import pathlib, re, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+pattern = re.compile(
+    r"(?s)\s*case ChromaSiting::COSITED_VERTICAL:.*?break;\s*"
+    r"case ChromaSiting::COSITED_BOTH:.*?break;"
+)
+s, n = pattern.subn("", s, count=1)
+if n != 1:
+    raise SystemExit(f"Later AIDL ChromaSiting block mismatch: {n}")
+if "ChromaSiting::COSITED_VERTICAL" in s or "ChromaSiting::COSITED_BOTH" in s:
+    raise SystemExit("Later AIDL ChromaSiting references remain")
+p.write_text(s, encoding="utf-8")
+print("MAPPER4_CHROMA_SITING_LATER_AIDL_CASES=REMOVED")
+PY
+
+
 # 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
 PATCH="$WORK/mesa-mr-45721.patch"
 curl -fL --retry 3 --retry-delay 2 "$P010_MR_PATCH" -o "$PATCH"
@@ -430,13 +452,14 @@ allowed = {
     "src/util/u_gralloc/u_gralloc_internal.c",
     "src/util/u_gralloc/u_gralloc_qcom.c",
     "src/util/u_gralloc/u_gralloc.c",
+    "src/util/u_gralloc/u_gralloc_imapper4_api.cpp",
 }
 if actual != allowed:
     print("Unexpected source diff set.", file=sys.stderr)
     print("Missing:", sorted(allowed - actual), file=sys.stderr)
     print("Unexpected:", sorted(actual - allowed), file=sys.stderr)
     raise SystemExit(1)
-print("STRICT_SOURCE_ALLOWLIST=PASS (11 P010/DV/Mapper4-specific source files only)")
+print("STRICT_SOURCE_ALLOWLIST=PASS (12 P010/DV/Mapper4-specific source files only)")
 PYALLOW
 git -C "$MESA" diff --stat
 
