@@ -236,10 +236,12 @@ new = """   ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);
 if s.count(old) != 1:
     raise SystemExit(f"YCBCR decode anchor mismatch: {s.count(old)}")
 s = s.replace(old, new, 1)
-if s.count("K60_DV_AHB_DIAG_V1") != 3:
-    raise SystemExit("Diagnostic marker count mismatch")
+for stage in ("UBWC_QUERY", "YUV_PLANE_QUERY", "YCBCR_DECODE"):
+    count = s.count("stage=" + stage)
+    if count != 1:
+        raise SystemExit("Diagnostic stage validation failed for %s: %d" % (stage, count))
 p.write_text(s, encoding="utf-8")
-print("K60_DV_AHB_DIAG_V1=PASS (QCOM UBWC query, YUV query, YCbCr decode only; no behavior changes)")
+print("K60_DV_AHB_DIAG_V1=PASS (three independent stage markers; no behavior changes)")
 PYDIAG
 
 # 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
