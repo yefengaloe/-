@@ -767,16 +767,16 @@ READELF="$NDK_BIN/llvm-readelf"
 # alongside the explicitly selected Android platform libc++.so. This build
 # uses std::__1 exclusively; the target ROM supplies libc++.so, not an app
 # private NDK runtime. Remove only that redundant DT_NEEDED and verify ABI.
-if "$READELF" -d "$LIB" | grep -q 'Shared library: \\[libc++_shared.so\\]'; then
+if "$READELF" -d "$LIB" | grep -Fq 'Shared library: [libc++_shared.so]'; then
     patchelf --remove-needed libc++_shared.so "$LIB"
 fi
-if "$READELF" -d "$LIB" | grep -q 'Shared library: \\[libc++_shared.so\\]'; then
+if "$READELF" -d "$LIB" | grep -Fq 'Shared library: [libc++_shared.so]'; then
     die "Unexpected libc++_shared.so runtime dependency remains"
 fi
 if "$NDK_BIN/llvm-nm" -D --undefined-only "$LIB" | grep -q '__ndk1'; then
     die "Unexpected std::__ndk1 ABI import; platform libc++.so uses std::__1"
 fi
-"$READELF" -d "$LIB" | grep -q 'Shared library: \\[libc++.so\\]' || die "Android platform libc++.so dependency missing"
+"$READELF" -d "$LIB" | grep -Fq 'Shared library: [libc++.so]' || die "Android platform libc++.so dependency missing"
 echo "ANDROID_CXX_RUNTIME=PASS (platform libc++.so only; no libc++_shared.so)"
 echo "ANDROID_HAL_SYMBOLS=PASS (HMI present; ICD vk_icdGetInstanceProcAddr intentionally not required)"
 
