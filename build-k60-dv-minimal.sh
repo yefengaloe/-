@@ -439,6 +439,104 @@ for marker, expected in required.items():
         raise SystemExit("diagnostic marker count mismatch for %s: expected %d, got %d" % (marker, expected, count))
 p.write_text(s,encoding="utf-8")
 print("K60_DV_AHB_DIAG_V3=PASS (direct Android log; API entry, format query, Gralloc stages, FD properties, layout entry)")
+# 2.4. V4 diagnostics: identify the selected Gralloc provider and the exact
+# fallback failure point. Diagnostic-only; no provider order or return values change.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc.c" "$MESA/src/util/u_gralloc/u_gralloc_fallback.c" <<'PYV4'
+import pathlib, re, sys
+
+u_path, f_path = map(pathlib.Path, sys.argv[1:])
+u = u_path.read_text(encoding="utf-8")
+f = f_path.read_text(encoding="utf-8")
+
+def sub_once(text, pattern, replacement, label):
+    out, n = re.subn(pattern, replacement, text, count=1, flags=re.M)
+    if n != 1:
+        raise SystemExit(f"{label}: expected one source match, got {n}")
+    return out
+
+# Record provider probing, success/failure, cache reuse, and the selected
+# provider's exact callback return. Mesa enum values: CROS=2, LIBDRM=3,
+# QCOM=4, FALLBACK=5 (GRALLOC4=1; not built in this configuration).
+u = sub_once(
+    u,
+    r"^(?P<i>[ \t]*)if \(u_gralloc_cache\[type\]\.u_gralloc != NULL\) \{\s*\n(?P=i)   u_gralloc_cache\[type\]\.refcount\+\+;",
+    r'\g<i>if (u_gralloc_cache[type].u_gralloc != NULL) {\n'
+    r'\g<i>   mesa_loge("K60_DV_AHB_DIAG_V4 stage=PROVIDER_CACHE type=%d", '
+    r'u_gralloc_cache[type].u_gralloc->type);\n'
+    r'\g<i>   u_gralloc_cache[type].refcount++;',
+    "provider cache marker"
+)
+u = sub_once(
+    u,
+    r"^(?P<i>[ \t]*)u_gralloc_cache\[type\]\.u_gralloc = u_grallocs\[i\]\.create\(\);$",
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=PROVIDER_TRY type=%d index=%d", '
+    r'u_grallocs[i].type, i);\n'
+    r'\g<i>u_gralloc_cache[type].u_gralloc = u_grallocs[i].create();\n'
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=PROVIDER_RESULT type=%d success=%d ptr=%p", '
+    r'u_grallocs[i].type, u_gralloc_cache[type].u_gralloc != NULL, '
+    r'(void *)u_gralloc_cache[type].u_gralloc);',
+    "provider try/result markers"
+)
+u = sub_once(
+    u,
+    r"^(?P<i>[ \t]*)ret = gralloc->ops\.get_buffer_basic_info\(gralloc, hnd, &info\);$",
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=BASIC_CALL provider=%d hal=0x%x pixel_stride=%d numFds=%d numInts=%d", '
+    r'gralloc->type, hnd->hal_format, hnd->pixel_stride, '
+    r'hnd->handle ? hnd->handle->numFds : -1, '
+    r'hnd->handle ? hnd->handle->numInts : -1);\n'
+    r'\g<i>ret = gralloc->ops.get_buffer_basic_info(gralloc, hnd, &info);\n'
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=BASIC_RETURN provider=%d ret=%d", '
+    r'gralloc->type, ret);',
+    "basic callback markers"
+)
+u_path.write_text(u, encoding="utf-8")
+
+# The fallback path has two silent -EINVAL exits before lock_ycbcr:
+# zero recognized native FDs, or no legacy lock_ycbcr callback. Record those
+# separately, then record lock_ycbcr and YCbCr-layout conversion results.
+f = sub_once(
+    f,
+    r"^(?P<i>[ \t]*)num_fds = get_native_buffer_fds\(hnd->handle, fds\);\s*\n(?P=i)if \(num_fds == 0\)\s*\n(?P=i)   return -EINVAL;",
+    r'\g<i>num_fds = get_native_buffer_fds(hnd->handle, fds);\n'
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=FALLBACK_FDS count=%d hal=0x%x native_numFds=%d native_numInts=%d", '
+    r'num_fds, hnd->hal_format, hnd->handle ? hnd->handle->numFds : -1, '
+    r'hnd->handle ? hnd->handle->numInts : -1);\n'
+    r'\g<i>if (num_fds == 0)\n'
+    r'\g<i>   return -EINVAL;',
+    "fallback native FD marker"
+)
+f = sub_once(
+    f,
+    r"^(?P<i>[ \t]*)if \(!gr_mod \|\| !gr_mod->lock_ycbcr\) \{\s*\n(?P=i)   return -EINVAL;\s*\n(?P=i)\}",
+    r'\g<i>if (!gr_mod || !gr_mod->lock_ycbcr) {\n'
+    r'\g<i>   mesa_loge("K60_DV_AHB_DIAG_V4 stage=FALLBACK_LOCK_CALLBACK module_present=%d callback_present=%d", '
+    r'gr_mod != NULL, gr_mod && gr_mod->lock_ycbcr != NULL);\n'
+    r'\g<i>   return -EINVAL;\n'
+    r'\g<i>}\n'
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=FALLBACK_LOCK_CALLBACK available=1");',
+    "fallback lock callback marker"
+)
+f = sub_once(
+    f,
+    r"^(?P<i>[ \t]*)ret = gr_mod->lock_ycbcr\(gr_mod, hnd->handle, 0, 0, 0, 0, 0, &ycbcr\);$",
+    r'\g<i>ret = gr_mod->lock_ycbcr(gr_mod, hnd->handle, 0, 0, 0, 0, 0, &ycbcr);\n'
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=FALLBACK_LOCK_YCBCR ret=%d", ret);',
+    "fallback lock_ycbcr result marker"
+)
+f = sub_once(
+    f,
+    r"^(?P<i>[ \t]*)ret = bufferinfo_from_ycbcr\(&ycbcr, hnd, out\);\s*\n(?P=i)if \(ret\)\s*\n(?P=i)   return ret;",
+    r'\g<i>ret = bufferinfo_from_ycbcr(&ycbcr, hnd, out);\n'
+    r'\g<i>mesa_loge("K60_DV_AHB_DIAG_V4 stage=FALLBACK_YCBCR_DECODE ret=%d fourcc=0x%x planes=%d chroma_step=%zu", '
+    r'ret, out->drm_fourcc, out->num_planes, ycbcr.chroma_step);\n'
+    r'\g<i>if (ret)\n'
+    r'\g<i>   return ret;',
+    "fallback YCbCr decode marker"
+)
+f_path.write_text(f, encoding="utf-8")
+print("K60_DV_AHB_DIAG_V4=PASS (provider selection/callback + fallback FD/lock/decode stages)")
+PYV4
+
 PYAHB
 
 # 3. Stage 2: full upstream Turnip/Freedreno P010 support from MR !45721.
