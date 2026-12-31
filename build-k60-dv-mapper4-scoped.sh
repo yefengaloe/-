@@ -437,9 +437,15 @@ required = {
     "src/freedreno/fdl/fd6_format_table.c",
     "src/freedreno/fdl/fd6_view.cc",
 }
-missing = sorted(required - changed)
-if missing:
-    raise SystemExit("MR !45721 changed-file validation failed; missing: " + ", ".join(missing))
+expected = required | {"src/freedreno/common/freedreno_devices.py"}
+missing = sorted(expected - changed)
+unexpected = sorted(changed - expected)
+if missing or unexpected:
+    raise SystemExit(
+        "Mesa source diff validation failed; "
+        + "missing: " + (", ".join(missing) if missing else "[]")
+        + "; unexpected: " + (", ".join(unexpected) if unexpected else "[]")
+    )
 checks = {
     "src/freedreno/fdl/fd6_format_table.c": ("P010_Y", "P010_UV"),
     "src/freedreno/fdl/freedreno_layout.h": ("fdl_format_is_r8g8",),
@@ -450,7 +456,7 @@ for rel, tokens in checks.items():
     for token in tokens:
         if token not in data:
             raise SystemExit(f"MR !45721 content validation failed: {rel}: {token}")
-print("MR !45721 validation OK: all 8 expected changed files and P010 hardware/Vulkan handling markers are present.")
+print("MR !45721 validation OK: 8 patch files + FD730 Gen1 quirk source file; P010 hardware/Vulkan handling markers present.")
 PY
 
 
