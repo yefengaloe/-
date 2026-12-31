@@ -154,14 +154,15 @@ if s.count(table_anchor) != 1:
 hybrid = r"""
 #ifdef USE_IMAPPER4_METADATA_API
 /*
- * K60: keep Mapper4 out of the global AUTO provider list. QCOM handles
- * ordinary buffers; Mapper4 is instantiated lazily only for HAL 0x124.
+ * K60: keep Mapper4 out of the global AUTO provider list. The upstream
+ * fallback handles ordinary buffers; Mapper4 is instantiated lazily only
+ * for HAL 0x124.
  */
 static simple_mtx_t k60_mapper4_mutex = SIMPLE_MTX_INITIALIZER;
 
 struct k60_hybrid_gralloc {
    struct u_gralloc base;
-   struct u_gralloc *qcom;
+   struct u_gralloc *fallback;
    struct u_gralloc *mapper4;
 };
 
@@ -186,7 +187,7 @@ k60_select_gralloc(struct k60_hybrid_gralloc *gr,
    if (hnd->hal_format == 0x124)
       return k60_get_mapper4(gr);
 
-   return gr->qcom;
+   return gr->fallback;
 }
 
 static int
@@ -239,8 +240,8 @@ k60_hybrid_destroy(struct u_gralloc *base)
 
    if (mapper4)
       mapper4->ops.destroy(mapper4);
-   if (gr->qcom)
-      gr->qcom->ops.destroy(gr->qcom);
+   if (gr->fallback)
+      gr->fallback->ops.destroy(gr->fallback);
    FREE(gr);
    return 0;
 }
@@ -252,15 +253,18 @@ k60_hybrid_create(void)
    if (!gr)
       return NULL;
 
-   /* Do not initialize Mapper4 here. Ordinary UI buffers must not touch it. */
-   gr->qcom = u_gralloc_qcom_create();
+   /* Keep Mapper4 lazy; use Mesa's known-good fallback for all other formats. */
+   gr->fallback = u_gralloc_fallback_create();
+   if (!gr->fallback) {
+      FREE(gr);
+      return NULL;
+   }
 
    gr->base.ops.get_buffer_basic_info = k60_hybrid_get_buffer_basic_info;
    gr->base.ops.get_buffer_color_info = k60_hybrid_get_buffer_color_info;
    gr->base.ops.destroy = k60_hybrid_destroy;
 
-   if (!gr->qcom)
-      mesa_logw("K60 QCOM Gralloc initialization failed; refusing global Mapper4 fallback");
+   mesa_logi("K60 ordinary-buffer provider: upstream fallback");
 
    mesa_logi("Using K60 lazy HAL 0x124-only Mapper4 dispatcher");
    return &gr->base;
@@ -800,8 +804,9 @@ cpu = 'x86_64'
 endian = 'little'
 NATIVE
 
-# 5. Build Turnip using the baseline Android-stub / legacy QCOM Gralloc path.
-# No Mapper4 provider, provider-order override, or image-layout compatibility patch is applied. Platform libc++ linkage is retained.
+# 5. Build Turnip with a format-scoped Gralloc dispatcher: HAL 0x124 uses
+# lazy Mapper4 metadata; every other format uses Mesa's upstream fallback.
+# No global Mapper4 provider-order override is applied. Platform libc++ linkage is retained.
 rm -rf "$MESA/build" "$WORK/install"
 meson setup "$MESA/build" "$MESA" \
     --cross-file "$WORK/android-aarch64.txt" \
@@ -875,12 +880,12 @@ Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
 ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
-Gralloc: format-aware AUTO dispatcher; HAL 0x124 uses IMapper4 metadata, all other HAL formats use Qualcomm Gralloc; upstream Mapper4-before-QCOM fallback order retained; no global provider reorder. Android platform libc++.so linked for std::__1 ABI.
+Gralloc: format-aware AUTO dispatcher; HAL 0x124 uses lazy IMapper4 metadata, all other HAL formats use Mesa upstream fallback. No global provider reorder. Android platform libc++.so linked for std::__1 ABI.
 Mesa commit: $ACTUAL
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled.
-Scoped routing: only HAL 0x124 selects Mapper4; all other HAL formats select the legacy QCOM provider. No AHB FDL layout remap or Vulkan image import changes are applied.
+Scoped routing: only HAL 0x124 selects Mapper4; all other HAL formats select Mesa's upstream fallback provider. No AHB FDL layout remap or Vulkan image import changes are applied.
 
 HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four DRM modifier planes are explicitly assigned to native_handle FD0, while FD1 remains the private Qualcomm metadata sidecar. The generic offset==0 FD-switch heuristic remains unchanged for every other HAL format. No FDL offset rewrite or Vulkan image import change is applied. The legacy QCOM fallback also retains its two-logical-plane FD0 guard.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
