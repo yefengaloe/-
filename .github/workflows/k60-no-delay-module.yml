@@ -45,6 +45,11 @@ jobs:
                   assert custom.count(line) == 1, "expected customize entry missing: " + line.strip()
                   custom = custom.replace(line, '')
               replacements["customize.sh"] = custom.encode()
+              readme = original["README_v6.3_CN.txt"].decode("utf-8")
+              old_note = "- Codec2：启动时短暂使用原厂 Adreno 驱动完成初始化，再恢复 Turnip；warm.dex 必须保留。"
+              new_note = "- Codec2/录屏兼容：本测试包已禁用延迟驱动切换、Codec2 重启和录屏预热；录屏及系统剪辑保存可能恢复为原来的失败状态。"
+              assert readme.count(old_note) == 1, "expected README delayed-loader note missing"
+              replacements["README_v6.3_CN.txt"] = readme.replace(old_note, new_note).encode()
               with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
                   for info in zin.infolist():
                       if info.filename in remove:
@@ -60,7 +65,7 @@ jobs:
                   assert zout.read("turnip/vulkan.adreno.so") == original["turnip/vulkan.adreno.so"], "driver binary changed"
                   assert launch.encode() not in zout.read("boot-completed.sh")
                   assert b"rec_fix.sh" not in zout.read("boot-completed.sh")
-                  assert b"warm.dex" not in zout.read("customize.sh")
+                  assert b"warm.dex" not in zout.read("customize.sh")\n                  assert b"禁用延迟驱动切换" in zout.read("README_v6.3_CN.txt")
                   for n in out_names:
                       if n.endswith((".sh", ".prop", ".rc")):
                           data = zout.read(n)
