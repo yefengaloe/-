@@ -510,13 +510,14 @@ allowed = {
     "src/freedreno/fdl/fd6_view.cc",
     "src/util/u_gralloc/u_gralloc_internal.c",
     "src/util/u_gralloc/u_gralloc_qcom.c",
+    "src/vulkan/runtime/vk_android.c",  # diagnostic-only AHB import tracing
 }
 if actual != allowed:
     print("Unexpected source diff set.", file=sys.stderr)
     print("Missing:", sorted(allowed - actual), file=sys.stderr)
     print("Unexpected:", sorted(actual - allowed), file=sys.stderr)
     raise SystemExit(1)
-print("STRICT_SOURCE_ALLOWLIST=PASS (9 P010/DV-specific source files only)")
+print("STRICT_SOURCE_ALLOWLIST=PASS (P010/DV source files plus diagnostic-only AHB tracing)")
 PYALLOW
 git -C "$MESA" diff --stat
 
