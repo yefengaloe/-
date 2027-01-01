@@ -662,7 +662,7 @@ ahb = s[ahb_start:ahb_end]
 handle_pat = re.compile(r"(struct u_gralloc_buffer_handle gr_handle\s*=\s*\{.*?\};)", re.S)
 def add_selected_provider(match):
     return match.group(1) + """
-   
+
    struct u_gralloc *selected_ugralloc =
       vk_android_get_ugralloc_for_handle(&gr_handle);
    mesa_logi("K60_AHB_GRALLOC_ROUTE hal=0x%x provider=%s ptr=%p",
