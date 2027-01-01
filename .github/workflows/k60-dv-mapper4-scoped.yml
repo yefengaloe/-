@@ -21,6 +21,23 @@ jobs:
       - name: Checkout scoped build recipe
         uses: actions/checkout@v4
 
+      - name: Guard NV12 raw-plane diagnostic format
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("build-k60-dv-mapper4-scoped.sh")
+          s = p.read_text()
+          old = 'sample_bits=%u components=%zu",\n                   i, (long long)layouts[i].offsetInBytes,\n                   (long long)layouts[i].strideInBytes,\n                   (long long)layouts[i].widthInSamples,\n                   (long long)layouts[i].heightInSamples,\n                   layouts[i].sampleIncrementInBits,'
+          new = 'sample_bits=%lld components=%zu",\n                   i, (long long)layouts[i].offsetInBytes,\n                   (long long)layouts[i].strideInBytes,\n                   (long long)layouts[i].widthInSamples,\n                   (long long)layouts[i].heightInSamples,\n                   (long long)layouts[i].sampleIncrementInBits,'
+          if s.count(old) != 1:
+              raise SystemExit(f"NV12 raw-plane format anchor mismatch: {s.count(old)}")
+          s = s.replace(old, new, 1)
+          if new not in s or old in s:
+              raise SystemExit("NV12 raw-plane format guard verification failed")
+          p.write_text(s)
+          print("NV12_RAW_PLANE_FORMAT_GUARD=PASS")
+          PY
+
       - name: Install host build dependencies
         run: |
           sudo apt-get update
