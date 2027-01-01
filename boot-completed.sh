@@ -1,5 +1,5 @@
 #!/system/bin/sh
-MODDIR=\${0%/*}
+MODDIR=${0%/*}
 SS=$(pidof -s system_server)
 sleep 5
 am force-stop com.xiaomi.joyose 2>/dev/null
