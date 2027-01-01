@@ -68,9 +68,9 @@ p.write_text(s, encoding="utf-8")
 print("FD730_GEN1_QUIRK=PASS (has_scalar_predicates=False, has_early_preamble=False)")
 PYFD730
 
-# 2. Stage 1: teach Mesa's Qualcomm gralloc path that both QCOM P010 HAL
-# formats (including UBWC 0x124) are semiplanar DRM_FORMAT_P010. Do not
-# overwrite modifier metadata; the QCOM perform() query remains authoritative.
+# 2. Stage 1: teach Mesa's Qualcomm gralloc path the two P010 HAL formats
+# and the 8-bit Venus UBWC HAL format. Keep QCOM perform() modifier metadata
+# authoritative; NV12_UBWC must remain DRM_FORMAT_NV12.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc_internal.c" <<'PY'
 import os, pathlib, stat, sys, tempfile
 p = pathlib.Path(sys.argv[1])
@@ -78,6 +78,7 @@ s = p.read_text(encoding="utf-8")
 rows = [
     "{0x11f, YCbCr, 4, DRM_FORMAT_P010}, /* QCOM HAL P010 */",
     "{0x124, YCbCr, 4, DRM_FORMAT_P010}, /* QCOM HAL P010_UBWC */",
+    "{0x7fa30c06, YCbCr, 2, DRM_FORMAT_NV12}, /* QCOM HAL NV12_VENUS_UBWC */",
 ]
 table_anchor = "static const struct droid_yuv_format droid_yuv_formats[] = {"
 nv12_anchor = "   {HAL_PIXEL_FORMAT_YCbCr_420_888, YCbCr, 2, DRM_FORMAT_NV12},"
@@ -112,7 +113,7 @@ except Exception:
 for x in rows:
     assert s.count(x) == 1
 assert s.count("drm_fourcc == DRM_FORMAT_P010") == 1
-print("Stage 1 OK: HAL 0x11f/0x124 -> DRM_FORMAT_P010, logical plane count=2; QCOM modifier query unchanged.")
+print("Stage 1 OK: HAL 0x11f/0x124 -> P010; HAL 0x7fa30c06 -> NV12; QCOM modifier query unchanged.")
 PY
 
 # 2.1. Make the HAL 0x124 primary-image-FD rule explicit in the legacy QCOM path.
@@ -180,9 +181,9 @@ if s.count(table_anchor) != 1:
 hybrid = r"""
 #ifdef USE_IMAPPER4_METADATA_API
 /*
- * K60: keep Mapper4 out of the global AUTO provider list. The upstream
- * fallback handles ordinary buffers; Mapper4 is instantiated lazily only
- * for HAL 0x124.
+ * K60: keep Mapper4 and QCOM out of the global AUTO provider list. The
+ * upstream fallback handles ordinary buffers; Mapper4 is selected only for
+ * P010 HAL 0x124, while legacy QCOM Gralloc is selected only for NV12 UBWC.
  */
 static simple_mtx_t k60_mapper4_mutex = SIMPLE_MTX_INITIALIZER;
 
@@ -190,6 +191,7 @@ struct k60_hybrid_gralloc {
    struct u_gralloc base;
    struct u_gralloc *fallback;
    struct u_gralloc *mapper4;
+   struct u_gralloc *qcom;
 };
 
 static struct u_gralloc *
@@ -207,11 +209,28 @@ k60_get_mapper4(struct k60_hybrid_gralloc *gr)
 }
 
 static struct u_gralloc *
+k60_get_qcom(struct k60_hybrid_gralloc *gr)
+{
+   struct u_gralloc *qcom;
+
+   simple_mtx_lock(&k60_mapper4_mutex);
+   if (!gr->qcom)
+      gr->qcom = u_gralloc_qcom_create();
+   qcom = gr->qcom;
+   simple_mtx_unlock(&k60_mapper4_mutex);
+
+   return qcom;
+}
+
+static struct u_gralloc *
 k60_select_gralloc(struct k60_hybrid_gralloc *gr,
                    struct u_gralloc_buffer_handle *hnd)
 {
    if (hnd->hal_format == 0x124)
       return k60_get_mapper4(gr);
+
+   if (hnd->hal_format == 0x7fa30c06)
+      return k60_get_qcom(gr);
 
    return gr->fallback;
 }
@@ -227,7 +246,18 @@ k60_hybrid_get_buffer_basic_info(struct u_gralloc *base,
    if (!selected || !selected->ops.get_buffer_basic_info)
       return -ENODEV;
 
-   return selected->ops.get_buffer_basic_info(selected, hnd, out);
+   int ret = selected->ops.get_buffer_basic_info(selected, hnd, out);
+   if (hnd->hal_format == 0x7fa30c06) {
+      if (ret == 0)
+         mesa_logi("K60_NV12_UBWC_QCOM_BASIC_OK fourcc=0x%x modifier=0x%llx planes=%d fd0=%d fd1=%d offset0=%d offset1=%d stride0=%d stride1=%d",
+                   out->drm_fourcc, (unsigned long long)out->modifier,
+                   out->num_planes, out->fds[0], out->fds[1],
+                   out->offsets[0], out->offsets[1],
+                   out->strides[0], out->strides[1]);
+      else
+         mesa_loge("K60_NV12_UBWC_QCOM_BASIC_FAILED ret=%d", ret);
+   }
+   return ret;
 }
 
 static int
@@ -258,14 +288,19 @@ k60_hybrid_destroy(struct u_gralloc *base)
 {
    struct k60_hybrid_gralloc *gr = (struct k60_hybrid_gralloc *)base;
    struct u_gralloc *mapper4;
+   struct u_gralloc *qcom;
 
    simple_mtx_lock(&k60_mapper4_mutex);
    mapper4 = gr->mapper4;
+   qcom = gr->qcom;
    gr->mapper4 = NULL;
+   gr->qcom = NULL;
    simple_mtx_unlock(&k60_mapper4_mutex);
 
    if (mapper4)
       mapper4->ops.destroy(mapper4);
+   if (qcom)
+      qcom->ops.destroy(qcom);
    if (gr->fallback)
       gr->fallback->ops.destroy(gr->fallback);
    FREE(gr);
@@ -292,7 +327,7 @@ k60_hybrid_create(void)
 
    mesa_logi("K60 ordinary-buffer provider: upstream fallback");
 
-   mesa_logi("Using K60 lazy HAL 0x124-only Mapper4 dispatcher");
+   mesa_logi("Using K60 scoped dispatcher: HAL 0x124=Mapper4, HAL 0x7fa30c06=QCOM");
    return &gr->base;
 }
 #endif
@@ -323,6 +358,9 @@ PY
 # checks for IMapper4 are intentionally performed after meson setup below.
 grep -q 'k60_get_mapper4' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "Lazy Mapper4 initializer is absent"
 grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x124 selector is absent"
+grep -q 'hnd->hal_format == 0x7fa30c06' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x7fa30c06 QCOM selector is absent"
+grep -q '{0x7fa30c06, YCbCr, 2, DRM_FORMAT_NV12}' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "HAL 0x7fa30c06 NV12 YUV mapping is absent"
+grep -q 'K60_NV12_UBWC_QCOM_BASIC_OK' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "NV12 UBWC QCOM diagnostics are absent"
 if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c"; then
     die "Global Mapper4 AUTO fallback remains enabled"
 fi
