@@ -251,9 +251,9 @@ k60_hybrid_get_buffer_basic_info(struct u_gralloc *base,
       if (ret == 0)
          mesa_logi("K60_NV12_UBWC_QCOM_BASIC_OK fourcc=0x%x modifier=0x%llx planes=%d fd0=%d fd1=%d offset0=%d offset1=%d stride0=%d stride1=%d",
                    out->drm_fourcc, (unsigned long long)out->modifier,
-                   out->num_planes, out->fds[0], out->fds[1],
-                   out->offsets[0], out->offsets[1],
-                   out->strides[0], out->strides[1]);
+                   out->num_planes, out->fds[0], out->num_planes > 1 ? out->fds[1] : -1,
+                   out->offsets[0], out->num_planes > 1 ? out->offsets[1] : 0,
+                   out->strides[0], out->num_planes > 1 ? out->strides[1] : 0);
       else
          mesa_loge("K60_NV12_UBWC_QCOM_BASIC_FAILED ret=%d", ret);
    }
@@ -314,7 +314,7 @@ k60_hybrid_create(void)
    if (!gr)
       return NULL;
 
-   /* Keep Mapper4 lazy; use Mesa's known-good fallback for all other formats. */
+   /* Keep both vendor-specific providers lazy; use upstream fallback otherwise. */
    gr->fallback = u_gralloc_fallback_create();
    if (!gr->fallback) {
       FREE(gr);
@@ -1201,9 +1201,9 @@ cpu = 'x86_64'
 endian = 'little'
 NATIVE
 
-# 5. Build Turnip with a format-scoped Gralloc dispatcher: HAL 0x124 uses
-# lazy Mapper4 metadata; every other format uses Mesa's upstream fallback.
-# No global Mapper4 provider-order override is applied. Platform libc++ linkage is retained.
+# 5. Build Turnip with format-scoped Gralloc dispatch: HAL 0x124 uses lazy
+# Mapper4 metadata; HAL 0x7fa30c06 uses the legacy QCOM perform() API; all
+# other formats retain Mesa upstream fallback. No global provider reorder.
 rm -rf "$MESA/build" "$WORK/install"
 meson setup "$MESA/build" "$MESA" \
     --cross-file "$WORK/android-aarch64.txt" \
@@ -1224,8 +1224,8 @@ meson setup "$MESA/build" "$MESA" \
     -Dfreedreno-kmds=kgsl \
     -Degl=disabled \
     -Dandroid-libbacktrace=disabled
-# Verify that Mapper4 is compiled, while the format-aware dispatcher preserves
-# Qualcomm Gralloc for every non-HAL-0x124 buffer.
+# Verify that both scoped vendor paths are compiled without changing global
+# AUTO provider order.
 grep -q 'u_gralloc_qcom' "$MESA/build/build.ninja" || die "QCOM Gralloc provider is absent"
 grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja" || die "IMapper4 provider source is absent"
 grep -q 'USE_IMAPPER4_METADATA_API' "$MESA/build/build.ninja" || die "IMapper4 metadata API macro is absent"
@@ -1277,15 +1277,15 @@ Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
 ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
-Gralloc: format-aware AUTO dispatcher; HAL 0x124 uses lazy IMapper4 metadata, all other HAL formats use Mesa upstream fallback. No global provider reorder. Android platform libc++.so linked for std::__1 ABI.
+Gralloc: format-aware AUTO dispatcher; HAL 0x124 uses lazy IMapper4 metadata; HAL 0x7fa30c06 uses lazy QCOM perform() metadata; all other HAL formats use Mesa upstream fallback. No global provider reorder. Android platform libc++.so linked for std::__1 ABI.
 Mesa commit: $ACTUAL
 FD730 Gen1 quirk: has_scalar_predicates=False; has_early_preamble=False (source-level equivalent of baseline d625286f).
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled.
-Scoped routing: only HAL 0x124 selects Mapper4; all other HAL formats select Mesa's upstream fallback provider. HAL 0x124 QCOM UBWC P010 is normalized from four hardware layout entries to two logical Vulkan planes with zero plane offsets, then Turnip stitches the Y/UV FDL layouts using the QCOM UBWC allocation rules.
+Scoped routing: HAL 0x124 selects Mapper4; HAL 0x7fa30c06 selects the QCOM legacy Gralloc provider; all other HAL formats retain Mesa upstream fallback. HAL 0x124 QCOM UBWC P010 remains normalized from four hardware layout entries to two logical Vulkan planes with zero plane offsets, then Turnip stitches the Y/UV FDL layouts using the QCOM UBWC allocation rules. The 8-bit Venus UBWC format is queried through QCOM perform() and remains DRM_FORMAT_NV12 with the provider-reported QCOM_COMPRESSED modifier and two logical Y/UV planes.
 
-HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four hardware layout entries must all reference native_handle FD0; FD1 remains the private Qualcomm metadata sidecar. The Vulkan explicit-layout boundary retains the first two data pitches, reports two logical planes with offsets 0,0, and bypasses the generic disjoint-plane heuristic only for this exact HAL/FourCC/modifier case. Turnip then uses fdl6_layout_multiplanar_image() to calculate the UV metadata/data offsets. All other formats and modifiers retain upstream handling. The legacy QCOM fallback also retains its two-logical-plane FD0 guard.
+HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four hardware layout entries must all reference native_handle FD0; FD1 remains the private Qualcomm metadata sidecar. The Vulkan explicit-layout boundary retains the first two data pitches, reports two logical planes with offsets 0,0, and bypasses the generic disjoint-plane heuristic only for this exact HAL/FourCC/modifier case. Turnip then uses fdl6_layout_multiplanar_image() to calculate the UV metadata/data offsets. HAL 0x7fa30c06 uses QCOM legacy GET_YUV_PLANE_INFO plus GET_UBWC_FLAG, so its real Y/UV offsets and QCOM_COMPRESSED modifier are retained; no global provider reorder or broad format reinterpretation is introduced.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
