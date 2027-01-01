@@ -446,8 +446,9 @@ pairs = [
 
    if (!ret.isOk())
       error = Error::NO_RESOURCES;
-   mesa_logi("K60_DV_MAPPER4_GET type=%d error=%d bytes=%zu",
-             (int)type, (int)error, metadata->size());
+   mesa_logi("K60_DV_MAPPER4_GET type=%s:%lld error=%d bytes=%zu",
+             type.name.c_str(), (long long)type.value, (int)error,
+             metadata->size());
    return error;"""),
 ("""   if (gr4->mapper == nullptr)
       return -EINVAL;
