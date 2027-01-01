@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 WORK="$ROOT/work-dv-mapper4-scoped"
-OUT="$ROOT/out-dv-mapper4-scoped"
+OUT="$ROOT/out-dv-minimal"
 MESA_REPO="https://gitlab.freedesktop.org/mesa/mesa.git"
 MESA_REF="8e3d04e2f43534626f4da7ebb71e363e4bc3071c"
 P010_MR_PATCH="https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/45721.patch"
@@ -68,15 +68,13 @@ p.write_text(s, encoding="utf-8")
 print("FD730_GEN1_QUIRK=PASS (has_scalar_predicates=False, has_early_preamble=False)")
 PYFD730
 
-# 2. Stage 1: teach Mesa's Qualcomm gralloc path that both QCOM P010 HAL
-# formats (including UBWC 0x124) are semiplanar DRM_FORMAT_P010. Do not
-# overwrite modifier metadata; the QCOM perform() query remains authoritative.
+# 2. Stage 1: map the affected QCOM HAL 0x124 P010_UBWC format to
+# semiplanar DRM_FORMAT_P010. Leave unrelated HAL formats untouched.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc_internal.c" <<'PY'
 import os, pathlib, stat, sys, tempfile
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
 rows = [
-    "{0x11f, YCbCr, 4, DRM_FORMAT_P010}, /* QCOM HAL P010 */",
     "{0x124, YCbCr, 4, DRM_FORMAT_P010}, /* QCOM HAL P010_UBWC */",
 ]
 table_anchor = "static const struct droid_yuv_format droid_yuv_formats[] = {"
@@ -112,7 +110,7 @@ except Exception:
 for x in rows:
     assert s.count(x) == 1
 assert s.count("drm_fourcc == DRM_FORMAT_P010") == 1
-print("Stage 1 OK: HAL 0x11f/0x124 -> DRM_FORMAT_P010, logical plane count=2; QCOM modifier query unchanged.")
+print("Stage 1 OK: HAL /0x124 -> DRM_FORMAT_P010, logical plane count=2; QCOM modifier query unchanged.")
 PY
 
 # 2.1. Make the HAL 0x124 primary-image-FD rule explicit in the legacy QCOM path.
@@ -420,102 +418,6 @@ git -C "$MESA" apply --check --verbose "$PATCH"
 git -C "$MESA" apply --whitespace=nowarn "$PATCH"
 git -C "$MESA" diff --check
 
-# HAL 0x124-only diagnostics. This patch logs metadata results and Vulkan
-# layout/import stages without changing the import decisions.
-python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PYM4DIAG'
-import pathlib, sys
-p = pathlib.Path(sys.argv[1]); s = p.read_text(encoding="utf-8")
-pairs = [
-("""   auto ret =
-      mapper->get(native_handle, type,
-                  [&](const auto &get_error, const auto &get_metadata) {
-                     error = get_error;
-                     *metadata = get_metadata;
-                  });
-
-   if (!ret.isOk())
-      error = Error::NO_RESOURCES;
-
-   return error;""",
-"""   auto ret =
-      mapper->get(native_handle, type,
-                  [&](const auto &get_error, const auto &get_metadata) {
-                     error = get_error;
-                     *metadata = get_metadata;
-                  });
-
-   if (!ret.isOk())
-      error = Error::NO_RESOURCES;
-   mesa_logi("K60_DV_MAPPER4_GET type=%s:%lld error=%d bytes=%zu",
-             type.name.c_str(), (long long)type.value, (int)error,
-             metadata->size());
-   return error;"""),
-("""   if (gr4->mapper == nullptr)
-      return -EINVAL;
-
-   if (!hnd->handle)
-      return -EINVAL;""",
-"""   if (gr4->mapper == nullptr) {
-      mesa_loge("K60_DV_MAPPER4_BASIC mapper=null");
-      return -EINVAL;
-   }
-   if (!hnd->handle) {
-      mesa_loge("K60_DV_MAPPER4_BASIC handle=null");
-      return -EINVAL;
-   }
-   mesa_logi("K60_DV_MAPPER4_BASIC_BEGIN hal=0x%x stride=%d fds=%d ints=%d",
-             hnd->hal_format, hnd->pixel_stride,
-             hnd->handle->numFds, hnd->handle->numInts);"""),
-("""   out->drm_fourcc = drm_fourcc;
-   out->modifier = drm_modifier;
-
-   auto layouts_opt = GetPlaneLayouts(gr4->mapper, hnd->handle);""",
-"""   out->drm_fourcc = drm_fourcc;
-   out->modifier = drm_modifier;
-   mesa_logi("K60_DV_MAPPER4_FORMAT fourcc=0x%x modifier=0x%llx",
-             drm_fourcc, (unsigned long long)drm_modifier);
-
-   auto layouts_opt = GetPlaneLayouts(gr4->mapper, hnd->handle);"""),
-("""   out->num_planes = layouts.size();
-
-   int fd_index = 0;""",
-"""   out->num_planes = layouts.size();
-   mesa_logi("K60_DV_MAPPER4_LAYOUTS count=%u native_fds=%d",
-             (unsigned)layouts.size(), hnd->handle->numFds);
-
-   int fd_index = 0;"""),
-("""      out->fds[i] = hnd->handle->data[fd_index];
-   }
-
-   return 0;""",
-"""      out->fds[i] = hnd->handle->data[fd_index];
-      mesa_logi("K60_DV_MAPPER4_PLANE i=%u fd_index=%d fd=%d offset=%d stride=%d",
-                i, fd_index, out->fds[i], out->offsets[i], out->strides[i]);
-   }
-   mesa_logi("K60_DV_MAPPER4_BASIC_OK fourcc=0x%x modifier=0x%llx planes=%d",
-             out->drm_fourcc, (unsigned long long)out->modifier, out->num_planes);
-   return 0;"""),
-("""   auto mapper = IMapper::getService();
-   if (!mapper)
-      return NULL;""",
-"""   auto mapper = IMapper::getService();
-   if (!mapper) {
-      mesa_loge("K60_DV_MAPPER4_CREATE service=null");
-      return NULL;
-   }
-   mesa_logi("K60_DV_MAPPER4_CREATE service=OK");""")
-]
-for old,new in pairs:
-    n = s.count(old)
-    if n == 0:
-        print("K60_DV_MAPPER4_ANCHOR_SKIPPED (not present in this Mesa source form)")
-        continue
-    s = s.replace(old, new)
-    print("K60_DV_MAPPER4_ANCHOR_APPLIED count=" + str(n))
-p.write_text(s, encoding="utf-8")
-print("K60_DV_MAPPER4_DIAGNOSTICS=PASS")
-PYM4DIAG
-
 # HAL 0x124 QCOM UBWC P010 is four hardware layout entries but only
 # two Vulkan image planes. Normalize at the Vulkan explicit-layout boundary,
 # then stitch the two logical planes using FDL's UBWC layout helper.
@@ -564,11 +466,11 @@ tu.write_text(s, encoding="utf-8")
 print("K60_QCOM_P010_MULTIPLANAR_STITCH=PASS")
 PYMULTIPLANAR
 
-python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PYVKDIAG'
+python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PYVKMIN'
 import pathlib, sys
-p = pathlib.Path(sys.argv[1]); s = p.read_text(encoding="utf-8")
-mandatory = [
-("""   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0) {
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+old1 = """   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0) {
       mesa_loge("u_gralloc_get_buffer_basic_info failed");
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
    }
@@ -577,15 +479,9 @@ mandatory = [
       mesa_loge("info.num_planes(%u) > max_planes(%u) unsupported",
                 info.num_planes, max_planes);
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-   }""",
-"""   int gralloc_ret = u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info);
-   mesa_logi("K60_DV_EXPLICIT_BASIC ret=%d hal=0x%x max_planes=%d",
-             gralloc_ret, in_hnd->hal_format, max_planes);
-   if (gralloc_ret != 0)
+   }"""
+new1 = """   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0)
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-
-   mesa_logi("K60_DV_EXPLICIT_INFO fourcc=0x%x modifier=0x%llx planes=%d",
-             info.drm_fourcc, (unsigned long long)info.modifier, info.num_planes);
 
    /*
     * HAL 0x124 on mondrian exposes Y, UV, Y-metadata and UV-metadata
@@ -604,132 +500,34 @@ mandatory = [
           info.fds[3] != info.fds[0] ||
           info.strides[0] <= 0 ||
           info.strides[1] <= 0 ||
-          info.strides[0] != info.strides[1]) {
-         mesa_loge("K60_DV_QCOM_P010_LAYOUT_INVALID");
+          info.strides[0] != info.strides[1])
          return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-      }
 
       info.num_planes = 2;
       info.offsets[0] = 0;
       info.offsets[1] = 0;
       k60_qcom_p010_ubwc = true;
-      mesa_logi("K60_DV_QCOM_P010_NORMALIZED planes=2 fd=%d pitch=%d offsets=0,0",
-                info.fds[0], info.strides[0]);
    }
 
-   if (info.num_planes > max_planes) {
-      mesa_loge("K60_DV_EXPLICIT_REJECT too_many_planes=%d max=%d",
-                info.num_planes, max_planes);
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-   }"""),
-("""      if (info.offsets[i] == 0) {
+   if (info.num_planes > max_planes)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;"""
+old2 = """      if (info.offsets[i] == 0) {
          is_disjoint = true;
          mesa_loge("disjoint planes (info.offsets[%zu] == 0) unsupported", i);
          break;
-      }""",
-"""      mesa_logi("K60_DV_EXPLICIT_PLANE i=%u fd=%d offset=%d stride=%d",
-                (unsigned)i, info.fds[i], info.offsets[i], info.strides[i]);
-      if (info.offsets[i] == 0 && !k60_qcom_p010_ubwc) {
+      }"""
+new2 = """      if (info.offsets[i] == 0 && !k60_qcom_p010_ubwc) {
          is_disjoint = true;
          mesa_loge("disjoint planes (info.offsets[%zu] == 0) unsupported", i);
          break;
-      }""")
-]
-for idx, (old, new) in enumerate(mandatory, 1):
-    count = s.count(old)
-    if count != 1:
-        raise SystemExit(f"FATAL: vk_android mandatory anchor {idx} expected exactly 1 match, got {count}")
+      }"""
+for idx, (old, new) in enumerate(((old1, new1), (old2, new2)), 1):
+    if s.count(old) != 1:
+        raise SystemExit(f"vk_android anchor {idx} expected 1, got {s.count(old)}")
     s = s.replace(old, new, 1)
-    print(f"VK_ANDROID_MANDATORY_PATCH_{idx}=PASS")
-
-pairs = [
-("""   return vk_gralloc_to_drm_explicit_layout(&gr_handle, out,
-                                            out_layouts, max_planes);""",
-"""   VkResult result = vk_gralloc_to_drm_explicit_layout(&gr_handle, out,
-                                                       out_layouts, max_planes);
-   mesa_logi("K60_DV_AHB_LAYOUT_RESULT result=%d", result);
-   return result;"""),
-("""   /* Verify description. */
-   bool gpu_usage = desc.usage & (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |""",
-"""   /* Verify description. */
-   mesa_logi("K60_DV_AHB_DESC %ux%u layers=%u format=0x%x stride=%u usage=0x%llx",
-             desc.width, desc.height, desc.layers, desc.format, desc.stride,
-             (unsigned long long)desc.usage);
-   bool gpu_usage = desc.usage & (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |"""),
-("""   if (u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc(), &gr_handle,
-                                       &info) != 0) {
-      mesa_loge("Failed to get u_gralloc_buffer_basic_info");
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-   }
-
-   switch (info.drm_fourcc) {""",
-"""   int gralloc_ret = u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc(),
-                                                       &gr_handle, &info);
-   mesa_logi("K60_DV_AHB_BASIC ret=%d hal=0x%x stride=%d",
-             gralloc_ret, gr_handle.hal_format, gr_handle.pixel_stride);
-   if (gralloc_ret != 0) {
-      mesa_loge("Failed to get u_gralloc_buffer_basic_info");
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-   }
-   mesa_logi("K60_DV_AHB_INFO fourcc=0x%x modifier=0x%llx planes=%d",
-             info.drm_fourcc, (unsigned long long)info.modifier, info.num_planes);
-
-   switch (info.drm_fourcc) {"""),
-("""   if (u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(), &gr_handle,
-                                       &color_info) != 0) {
-      mesa_loge("Failed to get u_gralloc_buffer_color_info");
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-   }
-
-   switch (color_info.yuv_color_space) {""",
-"""   int color_ret = u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(),
-                                                   &gr_handle, &color_info);
-   mesa_logi("K60_DV_AHB_COLOR ret=%d", color_ret);
-   if (color_ret != 0) {
-      mesa_loge("Failed to get u_gralloc_buffer_color_info");
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-   }
-   mesa_logi("K60_DV_AHB_COLOR_INFO cs=%d range=%d hs=%d vs=%d",
-             color_info.yuv_color_space, color_info.sample_range,
-             color_info.horizontal_siting, color_info.vertical_siting);
-
-   switch (color_info.yuv_color_space) {"""),
-("""   p->formatFeatures |= VK_FORMAT_FEATURE_2_MIDPOINT_CHROMA_SAMPLES_BIT_KHR;
-
-   return VK_SUCCESS;""",
-"""   p->formatFeatures |= VK_FORMAT_FEATURE_2_MIDPOINT_CHROMA_SAMPLES_BIT_KHR;
-   mesa_logi("K60_DV_AHB_FORMAT_OK format=%u external=0x%llx features=0x%llx",
-             p->format, (unsigned long long)p->externalFormat,
-             (unsigned long long)p->formatFeatures);
-
-   return VK_SUCCESS;"""),
-("""   if (format_prop2) {
-      result = get_ahb_buffer_format_properties2(device, buffer, format_prop2);
-      if (result != VK_SUCCESS)
-         return result;
-   }""",
-"""   if (format_prop2) {
-      result = get_ahb_buffer_format_properties2(device, buffer, format_prop2);
-      mesa_logi("K60_DV_AHB_FORMAT_PROPERTIES_RESULT=%d", result);
-      if (result != VK_SUCCESS)
-         return result;
-   }""")
-]
-for idx, (old, new) in enumerate(pairs, 3):
-    count = s.count(old)
-    if count == 0:
-        print(f"VK_ANDROID_DIAGNOSTIC_ANCHOR_SKIPPED_{idx}")
-        continue
-    s = s.replace(old, new)
-    print(f"VK_ANDROID_DIAGNOSTIC_ANCHOR_{idx}_APPLIED={count}")
-
-for marker in ["K60_DV_QCOM_P010_NORMALIZED", "K60_DV_EXPLICIT_REJECT", "k60_qcom_p010_ubwc"]:
-    if marker not in s:
-        raise SystemExit(f"FATAL: expected patch marker missing from build recipe: {marker}")
-print("VK_ANDROID_PATCH_RECIPE_VALIDATION=PASS")
 p.write_text(s, encoding="utf-8")
-print("K60_DV_VK_ANDROID_DIAGNOSTICS=PASS")
-PYVKDIAG
+print("VK_ANDROID_P010_NORMALIZATION=PASS")
+PYVKMIN
 
 # Validate the exact source set from MR !45721. Do not assert symbols in unrelated files.
 python3 - "$MESA" <<'PY'
@@ -856,8 +654,6 @@ tu_image.write_text(s, encoding="utf-8")
 print("TURNIP_P010_QCOM_DX_MODIFIER=PASS")
 PY
 grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
-grep -q 'K60_DV_QCOM_P010_NORMALIZED' "$MESA/src/vulkan/runtime/vk_android.c" || die "HAL 0x124 P010 plane normalization patch missing"
-grep -q 'K60_DV_EXPLICIT_REJECT' "$MESA/src/vulkan/runtime/vk_android.c" || die "HAL 0x124 max-plane guard patch missing"
 grep -q 'k60_qcom_p010_ubwc' "$MESA/src/vulkan/runtime/vk_android.c" || die "HAL 0x124 zero-offset exception missing"
 grep -q 'case DRM_FORMAT_P010:' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream P010 AHB format resolver missing"
 grep -q 'VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream Vulkan P010 mapping missing"
@@ -1248,11 +1044,12 @@ ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed
 Scoped routing: only HAL 0x124 selects Mapper4; all other HAL formats select Mesa's upstream fallback provider. HAL 0x124 QCOM UBWC P010 is normalized from four hardware layout entries to two logical Vulkan planes with zero plane offsets, then Turnip stitches the Y/UV FDL layouts using the QCOM UBWC allocation rules.
 
 HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four hardware layout entries must all reference native_handle FD0; FD1 remains the private Qualcomm metadata sidecar. The Vulkan explicit-layout boundary retains the first two data pitches, reports two logical planes with offsets 0,0, and bypasses the generic disjoint-plane heuristic only for this exact HAL/FourCC/modifier case. Turnip then uses fdl6_layout_multiplanar_image() to calculate the UV metadata/data offsets. All other formats and modifiers retain upstream handling. The legacy QCOM fallback also retains its two-logical-plane FD0 guard.
+Build profile: minimal Dolby Vision P010 fix; diagnostic logging removed; unrelated linear P010 HAL mapping omitted. Legacy QCOM FD0 guard retained as a defensive fallback.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
   cd "$OUT"
-  zip -9 -q "K60_Turnip_P010_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
+  zip -9 -q "K60_Turnip_P010_Mesa27.0_Minimal_8e3d04e.zip" vulkan.adreno.so build-info.txt
 )
 echo "BUILD_RESULT=PASS"
 echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
