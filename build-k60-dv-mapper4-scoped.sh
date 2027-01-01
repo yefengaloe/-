@@ -586,14 +586,25 @@ replacement = anchor + """
     * Each Vulkan plane layout arrives with offset 0; stitch the independently
     * computed FDL layouts so the UV metadata and pixel data follow the Y data.
     */
+   const bool k60_qcom_p010_ubwc =
+      modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
+      image->vk.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16;
+   const bool k60_qcom_nv12_ubwc =
+      (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||
+       modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) &&
+      image->vk.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM;
+
    if (plane_layouts &&
-       modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
-       image->vk.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 &&
+       (k60_qcom_p010_ubwc || k60_qcom_nv12_ubwc) &&
        tu6_plane_count(image->vk.format) == 2) {
       image->total_size = fdl6_layout_multiplanar_image(
          &image->layout[0], &image->layout[1], image->vk.mip_levels);
+      if (k60_qcom_nv12_ubwc)
+         mesa_logi("K60_QCOM_NV12_MULTIPLANAR_STITCH modifier=0x%llx",
+                   (unsigned long long)modifier);
    }
    /* K60_QCOM_P010_MULTIPLANAR_STITCH */
+   /* K60_QCOM_NV12_MULTIPLANAR_STITCH */
 """
 if s.count(anchor) != 1:
     raise SystemExit(f"Turnip layout loop anchor mismatch: {s.count(anchor)}")
@@ -905,6 +916,8 @@ grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" |
 
 
 grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
+grep -q 'K60_QCOM_NV12_MULTIPLANAR_STITCH' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM NV12 UBWC plane stitching missing"
+grep -q 'VK_FORMAT_G8_B8R8_2PLANE_420_UNORM' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip NV12 multiplanar format route missing"
 grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 Gralloc mapping missing"
 echo "DV_MINIMAL_PATCH_VALIDATION=PASS"
 git -C "$MESA" diff --check
@@ -1283,7 +1296,7 @@ FD730 Gen1 quirk: has_scalar_predicates=False; has_early_preamble=False (source-
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled.
-Scoped routing: HAL 0x124 selects Mapper4; HAL 0x7fa30c06 selects the QCOM legacy Gralloc provider; all other HAL formats retain Mesa upstream fallback. HAL 0x124 QCOM UBWC P010 remains normalized from four hardware layout entries to two logical Vulkan planes with zero plane offsets, then Turnip stitches the Y/UV FDL layouts using the QCOM UBWC allocation rules. The 8-bit Venus UBWC format is queried through QCOM perform() and remains DRM_FORMAT_NV12 with the provider-reported QCOM_COMPRESSED modifier and two logical Y/UV planes.
+Scoped routing: HAL 0x124 selects Mapper4; HAL 0x7fa30c06 selects the QCOM legacy Gralloc provider; all other HAL formats retain Mesa upstream fallback. HAL 0x124 QCOM UBWC P010 remains normalized from four hardware layout entries to two logical Vulkan planes with zero plane offsets, then Turnip stitches the Y/UV FDL layouts using the QCOM UBWC allocation rules. The 8-bit Venus UBWC format is queried through QCOM perform() and remains DRM_FORMAT_NV12 with the provider-reported QCOM_COMPRESSED modifier and two logical Y/UV planes. Turnip stitches the NV12 Y/UV FDL layouts for QCOM_COMPRESSED or QCOM_COMPRESSED|DX.
 
 HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four hardware layout entries must all reference native_handle FD0; FD1 remains the private Qualcomm metadata sidecar. The Vulkan explicit-layout boundary retains the first two data pitches, reports two logical planes with offsets 0,0, and bypasses the generic disjoint-plane heuristic only for this exact HAL/FourCC/modifier case. Turnip then uses fdl6_layout_multiplanar_image() to calculate the UV metadata/data offsets. HAL 0x7fa30c06 uses QCOM legacy GET_YUV_PLANE_INFO plus GET_UBWC_FLAG, so its real Y/UV offsets and QCOM_COMPRESSED modifier are retained; no global provider reorder or broad format reinterpretation is introduced.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
