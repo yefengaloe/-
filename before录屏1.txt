@@ -1,0 +1,14 @@
+===== TIME =====
+Fri Jan  1 11:57:02 CST 2027
+===== BUILD =====
+Redmi/mondrian/mondrian:15/AQ3A.250226.002/OS3.0.8.0.VMNCNXM:user/release-keys
+OS3.0.8.0.VMNCNXM
+===== DRIVER =====
+e4236cd15161aa7ee3ca2c064e63c767bdff53843cd74462c1f53ebbc6e8ce55  /vendor/lib64/hw/vulkan.adreno.so
+===== MOUNT =====
+/dev/block/dm-58 /vendor/lib64/hw/vulkan.adreno.so f2fs rw,lazytime,seclabel,nosuid,nodev,noatime,background_gc=on,gc_merge,discard,no_heap,user_xattr,inline_xattr,acl,inline_data,inline_dentry,flush_merge,extent_cache,age_extent_cache,mode=adaptive,active_logs=6,reserve_root=32768,resuid=0,resgid=1065,inlinecrypt,alloc_mode=default,checkpoint_merge,fsync_mode=nobarrier,atgc,memory=normal 0 0
+===== PROCESSES =====
+ 1436 1046      0:14 /vendor/bin/hw/dolbycodec2
+ 2263 1046      0:00 {omx@1.0-service} media.codec hw/android.hardware.media.omx@1.0-service
+10257 system    0:15 /system/bin/surfaceflinger
+18335 root      0:00 grep -Ei surfaceflinger|codec2|media.codec|dolbycodec
