@@ -443,9 +443,11 @@ PY
 # checks for IMapper4 are intentionally performed after meson setup below.
 grep -q 'k60_get_mapper4' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "Lazy Mapper4 initializer is absent"
 grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x124 selector is absent"
-grep -q 'hnd->hal_format == 0x7fa30c06' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x7fa30c06 QCOM selector is absent"
+grep -q 'hnd->hal_format == 0x7fa30c06' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x7fa30c06 Mapper4 selector is absent"
 grep -q '{0x7fa30c06, YCbCr, 2, DRM_FORMAT_NV12}' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "HAL 0x7fa30c06 NV12 YUV mapping is absent"
-grep -q 'K60_NV12_UBWC_MAPPER4_BASIC_OK' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "NV12 UBWC Mapper4 diagnostics are absent"
+grep -q 'K60_NV12_UBWC_MAPPER4_BASIC_OK' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "NV12 UBWC Mapper4 dispatcher diagnostics are absent"
+grep -q 'K60_NV12_MAPPER4_RAW_LAYOUTS' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "NV12 Mapper4 raw-layout probe is absent"
+grep -q 'K60_NV12_MAPPER4_RAW_PLANE' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "NV12 Mapper4 raw-plane probe is absent"
 grep -q 'K60_QCOM_CREATE_FAIL stage=module_identity' "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" || die "QCOM create-stage diagnostics are absent"
 if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c"; then
     die "Global Mapper4 AUTO fallback remains enabled"
@@ -646,15 +648,46 @@ pairs = [
    }
    mesa_logi("K60_DV_MAPPER4_CREATE service=OK");""")
 ]
-for old,new in pairs:
+for index, (old, new) in enumerate(pairs):
     n = s.count(old)
-    if n == 0:
-        print("K60_DV_MAPPER4_ANCHOR_SKIPPED (not present in this Mesa source form)")
+    # These two anchors were invalidated by the earlier scoped P010
+    # FourCC/FD changes. Raw NV12 diagnostics use the stable decoded-layout
+    # vector anchor below instead.
+    if index in (2, 3):
         continue
+    expected = 2 if index == 1 else 1
+    if n != expected:
+        raise SystemExit(f"Required Mapper4 diagnostic anchor {index} mismatch: {n}, expected {expected}")
     s = s.replace(old, new)
-    print("K60_DV_MAPPER4_ANCHOR_APPLIED count=" + str(n))
+    print("K60_DV_MAPPER4_ANCHOR_APPLIED index=" + str(index) + " count=" + str(n))
+
+raw_anchor = "   std::vector<PlaneLayout> &layouts = *layouts_opt;"
+if s.count(raw_anchor) != 1:
+    raise SystemExit(f"FATAL: decoded Mapper4 layouts anchor mismatch: {s.count(raw_anchor)}")
+raw_probe = raw_anchor + """
+
+   if (hnd->hal_format == 0x7fa30c06) {
+      mesa_logi("K60_NV12_MAPPER4_RAW_LAYOUTS count=%u native_fds=%d fourcc=0x%x modifier=0x%llx",
+                (unsigned)layouts.size(), hnd->handle->numFds,
+                drm_fourcc, (unsigned long long)drm_modifier);
+      for (uint32_t i = 0; i < layouts.size(); i++) {
+         mesa_logi("K60_NV12_MAPPER4_RAW_PLANE i=%u offset=%lld stride=%lld width=%lld height=%lld sample_bits=%u components=%zu",
+                   i, (long long)layouts[i].offsetInBytes,
+                   (long long)layouts[i].strideInBytes,
+                   (long long)layouts[i].widthInSamples,
+                   (long long)layouts[i].heightInSamples,
+                   layouts[i].sampleIncrementInBits,
+                   layouts[i].components.size());
+      }
+      /* Diagnostic probe only: never import an unverified NV12 UBWC layout. */
+      return -ENOTSUP;
+   }"""
+s = s.replace(raw_anchor, raw_probe, 1)
+if "K60_NV12_MAPPER4_RAW_LAYOUTS" not in s or "K60_NV12_MAPPER4_RAW_PLANE" not in s:
+    raise SystemExit("FATAL: raw Mapper4 NV12 diagnostic markers missing after insertion")
 p.write_text(s, encoding="utf-8")
-print("K60_DV_MAPPER4_DIAGNOSTICS=PASS")
+print("K60_DV_MAPPER4_REQUIRED_DIAGNOSTICS=PASS")
+print("K60_NV12_MAPPER4_RAW_PROBE=PASS")
 PYM4DIAG
 
 # HAL 0x124 QCOM UBWC P010 is four hardware layout entries but only
@@ -1415,9 +1448,10 @@ cpu = 'x86_64'
 endian = 'little'
 NATIVE
 
-# 5. Build Turnip with format-scoped Gralloc dispatch: HAL 0x124 uses lazy
-# Mapper4 metadata; HAL 0x7fa30c06 uses the legacy QCOM perform() API; all
-# other formats retain Mesa upstream fallback. No global provider reorder.
+# 5. Build Turnip with format-scoped Gralloc dispatch: HAL 0x124 and
+# HAL 0x7fa30c06 select lazy Mapper4 metadata; all other formats retain the
+# Mesa upstream fallback. HAL 0x7fa30c06 is diagnostic-only and returns
+# -ENOTSUP after logging raw plane layouts. No global provider reorder.
 rm -rf "$MESA/build" "$WORK/install"
 meson setup "$MESA/build" "$MESA" \
     --cross-file "$WORK/android-aarch64.txt" \
@@ -1480,6 +1514,13 @@ echo "ANDROID_HAL_SYMBOLS=PASS (HMI present; ICD vk_icdGetInstanceProcAddr inten
 cp "$LIB" "$OUT/vulkan.adreno.so"
 cp "$LIB" "$OUT/libvulkan_freedreno.so"
 
+# The NV12 probe is useful only if both raw-layout format and per-plane
+# markers are present in the actual Android HAL binary.
+strings "$OUT/vulkan.adreno.so" | grep -Fq 'K60_NV12_MAPPER4_RAW_LAYOUTS' || die "NV12 raw-layout marker missing from final ELF"
+strings "$OUT/vulkan.adreno.so" | grep -Fq 'K60_NV12_MAPPER4_RAW_PLANE' || die "NV12 raw-plane marker missing from final ELF"
+strings "$OUT/vulkan.adreno.so" | grep -Fq 'K60_DV_MAPPER4_GET' || die "Mapper4 metadata diagnostic marker missing from final ELF"
+echo "NV12_MAPPER4_RAW_DIAGNOSTICS_ELF=PASS"
+
 # Android's Vulkan HAL loader expects the module's DT_SONAME to match the
 # hardware module filename (vulkan.<ro.hardware.vulkan>.so). The Mesa build
 # target is named libvulkan_freedreno.so, so patch only the installed HAL copy.
@@ -1491,15 +1532,15 @@ Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
 ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
-Gralloc: format-aware AUTO dispatcher; HAL 0x124 uses lazy IMapper4 metadata; HAL 0x7fa30c06 uses lazy QCOM perform() metadata; all other HAL formats use Mesa upstream fallback. No global provider reorder. Android platform libc++.so linked for std::__1 ABI.
+Gralloc: format-aware AUTO dispatcher; HAL 0x124 and HAL 0x7fa30c06 select lazy IMapper4 metadata; HAL 0x7fa30c06 is diagnostic-only and returns -ENOTSUP after raw layout logging. All other HAL formats use Mesa upstream fallback. Android platform libc++.so linked for std::__1 ABI.
 Mesa commit: $ACTUAL
 FD730 Gen1 quirk: has_scalar_predicates=False; has_early_preamble=False (source-level equivalent of baseline d625286f).
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled.
-Scoped routing: HAL 0x124 selects Mapper4; HAL 0x7fa30c06 selects the QCOM legacy Gralloc provider; all other HAL formats retain Mesa upstream fallback. HAL 0x124 QCOM UBWC P010 remains normalized from four hardware layout entries to two logical Vulkan planes with zero plane offsets, then Turnip stitches the Y/UV FDL layouts using the QCOM UBWC allocation rules. The 8-bit Venus UBWC format is queried through QCOM perform() and remains DRM_FORMAT_NV12 with the provider-reported QCOM_COMPRESSED modifier and two logical Y/UV planes. Turnip stitches the NV12 Y/UV FDL layouts for QCOM_COMPRESSED or QCOM_COMPRESSED|DX. Before FDL stitching, the exact HAL 0x7fa30c06 import validates shared FD0 and positive plane pitches, then zeroes explicit Y/UV offsets so the helper does not double-add the hardware UV offset.
+Scoped routing: HAL 0x124 selects Mapper4; HAL 0x7fa30c06 also selects Mapper4, but only to record its raw FourCC, modifier, and decoded plane layouts before returning -ENOTSUP. No NV12 UBWC import or FDL stitching is attempted until the actual layout and FD semantics are verified. All other HAL formats retain Mesa upstream fallback.
 
-HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four hardware layout entries must all reference native_handle FD0; FD1 remains the private Qualcomm metadata sidecar. The Vulkan explicit-layout boundary retains the first two data pitches, reports two logical planes with offsets 0,0, and bypasses the generic disjoint-plane heuristic only for this exact HAL/FourCC/modifier case. Turnip then uses fdl6_layout_multiplanar_image() to calculate the UV metadata/data offsets. HAL 0x7fa30c06 uses QCOM legacy GET_YUV_PLANE_INFO plus GET_UBWC_FLAG, so its real Y/UV offsets and QCOM_COMPRESSED modifier are retained; no global provider reorder or broad format reinterpretation is introduced.
+HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four hardware layout entries must all reference native_handle FD0; FD1 remains the private Qualcomm metadata sidecar. The Vulkan explicit-layout boundary retains the first two data pitches, reports two logical planes with offsets 0,0, and bypasses the generic disjoint-plane heuristic only for this exact HAL/FourCC/modifier case. Turnip then uses fdl6_layout_multiplanar_image() to calculate the UV metadata/data offsets. HAL 0x7fa30c06 is deliberately not imported by this diagnostic build; its Mapper4 metadata is logged and the provider returns -ENOTSUP.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
