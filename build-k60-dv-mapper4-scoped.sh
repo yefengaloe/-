@@ -761,7 +761,7 @@ pairs = [
              desc.width, desc.height, desc.layers, desc.format, desc.stride,
              (unsigned long long)desc.usage);
    bool gpu_usage = desc.usage & (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |"""),
-("""   if (u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc(), &gr_handle,
+("""   if (u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc_for_handle(&gr_handle),
                                        &info) != 0) {
       mesa_loge("Failed to get u_gralloc_buffer_basic_info");
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
@@ -786,7 +786,7 @@ pairs = [
              info.drm_fourcc, (unsigned long long)info.modifier, info.num_planes);
 
    switch (info.drm_fourcc) {"""),
-("""   if (u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(), &gr_handle,
+("""   if (u_gralloc_get_buffer_color_info(vk_android_get_ugralloc_for_handle(&gr_handle),
                                        &color_info) != 0) {
       mesa_loge("Failed to get u_gralloc_buffer_color_info");
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
