@@ -629,6 +629,10 @@ s = s.replace("u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(),\\n    
               "u_gralloc_get_buffer_color_info(vk_android_get_ugralloc_for_handle(&gr_handle),\\n                                                   &gr_handle, &color_info)", 1)
 if "K60_QCOM_PROVIDER_CREATE" not in s or "vk_android_get_ugralloc_for_handle" not in s:
     raise SystemExit("K60 direct QCOM provider routing patch failed validation")
+if "u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc_for_handle(&gr_handle)" not in s:
+    raise SystemExit("K60 AHB basic-info direct QCOM route was not applied")
+if "u_gralloc_get_buffer_color_info(vk_android_get_ugralloc_for_handle(&gr_handle)" not in s:
+    raise SystemExit("K60 AHB color-info direct QCOM route was not applied")
 print("K60_DIRECT_QCOM_PROVIDER_ROUTING=PASS")
 mandatory = [
 ("""   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0) {
