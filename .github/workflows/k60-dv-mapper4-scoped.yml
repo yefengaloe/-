@@ -44,7 +44,7 @@ jobs:
           name: K60-DV-Minimal-HAL0124
           path: |
             out-dv-minimal/vulkan.adreno.so
-            out-dv-minimal/K60_Turnip_P010_Mesa27.0_8e3d04e.zip
+            out-dv-minimal/K60_Turnip_P010_Mesa27.0_Minimal_8e3d04e.zip
             out-dv-minimal/build-info.txt
           if-no-files-found: error
           retention-days: 14
