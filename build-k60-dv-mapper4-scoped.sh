@@ -289,7 +289,7 @@ hybrid = r"""
 /*
  * K60: keep Mapper4 and QCOM out of the global AUTO provider list. The
  * upstream fallback handles ordinary buffers; Mapper4 is selected only for
- * P010 HAL 0x124, while legacy QCOM Gralloc is selected only for NV12 UBWC.
+ * P010 HAL 0x124 and NV12 UBWC both use the Mapper4 metadata provider.
  */
 static simple_mtx_t k60_mapper4_mutex = SIMPLE_MTX_INITIALIZER;
 
@@ -297,7 +297,6 @@ struct k60_hybrid_gralloc {
    struct u_gralloc base;
    struct u_gralloc *fallback;
    struct u_gralloc *mapper4;
-   struct u_gralloc *qcom;
 };
 
 static struct u_gralloc *
@@ -312,20 +311,6 @@ k60_get_mapper4(struct k60_hybrid_gralloc *gr)
    simple_mtx_unlock(&k60_mapper4_mutex);
 
    return mapper4;
-}
-
-static struct u_gralloc *
-k60_get_qcom(struct k60_hybrid_gralloc *gr)
-{
-   struct u_gralloc *qcom;
-
-   simple_mtx_lock(&k60_mapper4_mutex);
-   if (!gr->qcom)
-      gr->qcom = u_gralloc_qcom_create();
-   qcom = gr->qcom;
-   simple_mtx_unlock(&k60_mapper4_mutex);
-
-   return qcom;
 }
 
 static struct u_gralloc *
@@ -394,19 +379,13 @@ k60_hybrid_destroy(struct u_gralloc *base)
 {
    struct k60_hybrid_gralloc *gr = (struct k60_hybrid_gralloc *)base;
    struct u_gralloc *mapper4;
-   struct u_gralloc *qcom;
-
    simple_mtx_lock(&k60_mapper4_mutex);
    mapper4 = gr->mapper4;
-   qcom = gr->qcom;
    gr->mapper4 = NULL;
-   gr->qcom = NULL;
    simple_mtx_unlock(&k60_mapper4_mutex);
 
    if (mapper4)
       mapper4->ops.destroy(mapper4);
-   if (qcom)
-      qcom->ops.destroy(qcom);
    if (gr->fallback)
       gr->fallback->ops.destroy(gr->fallback);
    FREE(gr);
@@ -420,7 +399,7 @@ k60_hybrid_create(void)
    if (!gr)
       return NULL;
 
-   /* Keep both vendor-specific providers lazy; use upstream fallback otherwise. */
+   /* Keep Mapper4 lazy; use upstream fallback otherwise. */
    gr->fallback = u_gralloc_fallback_create();
    if (!gr->fallback) {
       FREE(gr);
@@ -433,7 +412,7 @@ k60_hybrid_create(void)
 
    mesa_logi("K60 ordinary-buffer provider: upstream fallback");
 
-   mesa_logi("Using K60 scoped dispatcher: HAL 0x124=Mapper4, HAL 0x7fa30c06=QCOM");
+   mesa_logi("Using K60 scoped dispatcher: HAL 0x124/0x7fa30c06=Mapper4");
    return &gr->base;
 }
 #endif
