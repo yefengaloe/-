@@ -54,7 +54,7 @@ thermal_source_valid(){
 }
 thermal_apply(){
  SRC=/data/vendor/thermal/decrypt.txt
- if [ ! -s "$THERMAL" ]; then
+ if [ ! -e "$THERMAL" ]; then
    thermal_source_valid || return 1
    mkdir -p "$(dirname "$THERMAL")" 2>/dev/null || return 1
    T=$THERMAL.k60create.tmp
@@ -63,6 +63,17 @@ thermal_apply(){
    chmod 0644 "$T" 2>/dev/null || { rm -f "$T"; return 1; }
    mv -f "$T" "$THERMAL" || return 1
    : > "$SNAP/thermal_absent"
+ elif [ ! -s "$THERMAL" ]; then
+   thermal_source_valid || return 1
+   if [ ! -f "$SNAP/thermal_file" ] && [ ! -f "$SNAP/thermal_absent" ]; then
+     cp -p "$THERMAL" "$SNAP/thermal_file.tmp" 2>/dev/null || return 1
+     mv -f "$SNAP/thermal_file.tmp" "$SNAP/thermal_file" || return 1
+   fi
+   T=$THERMAL.k60create.tmp
+   cp -p "$SRC" "$T" 2>/dev/null || return 1
+   chown root:system "$T" 2>/dev/null || { rm -f "$T"; return 1; }
+   chmod 0644 "$T" 2>/dev/null || { rm -f "$T"; return 1; }
+   mv -f "$T" "$THERMAL" || return 1
  fi
  [ -f "$THERMAL" ] && [ -r "$THERMAL" ] && [ -w "$(dirname "$THERMAL")" ] || return 1
  if [ ! -f "$SNAP/thermal_file" ] && [ ! -f "$SNAP/thermal_absent" ]; then
