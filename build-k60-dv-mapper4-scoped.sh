@@ -361,8 +361,6 @@ grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc.c" || die
 grep -q 'hnd->hal_format == 0x7fa30c06' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x7fa30c06 QCOM selector is absent"
 grep -q '{0x7fa30c06, YCbCr, 2, DRM_FORMAT_NV12}' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "HAL 0x7fa30c06 NV12 YUV mapping is absent"
 grep -q 'K60_NV12_UBWC_QCOM_BASIC_OK' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "NV12 UBWC QCOM diagnostics are absent"
-grep -q 'K60_QCOM_NV12_NORMALIZED' "$MESA/src/vulkan/runtime/vk_android.c" || die "NV12 UBWC zero-offset normalization is absent"
-grep -q 'K60_QCOM_NV12_LAYOUT_INVALID' "$MESA/src/vulkan/runtime/vk_android.c" || die "NV12 UBWC FD/stride validation is absent"
 if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c"; then
     die "Global Mapper4 AUTO fallback remains enabled"
 fi
@@ -805,7 +803,7 @@ for idx, (old, new) in enumerate(pairs, 3):
     s = s.replace(old, new)
     print(f"VK_ANDROID_DIAGNOSTIC_ANCHOR_{idx}_APPLIED={count}")
 
-for marker in ["K60_DV_QCOM_P010_NORMALIZED", "K60_DV_EXPLICIT_REJECT", "k60_qcom_p010_ubwc"]:
+for marker in ["K60_DV_QCOM_P010_NORMALIZED", "K60_DV_EXPLICIT_REJECT", "k60_qcom_p010_ubwc", "K60_QCOM_NV12_NORMALIZED", "K60_QCOM_NV12_LAYOUT_INVALID"]:
     if marker not in s:
         raise SystemExit(f"FATAL: expected patch marker missing from build recipe: {marker}")
 print("VK_ANDROID_PATCH_RECIPE_VALIDATION=PASS")
