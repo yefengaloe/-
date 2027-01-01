@@ -550,6 +550,7 @@ replacement = anchor + """
     */
    if (plane_layouts &&
        modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
+       image->vk.format == VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16 &&
        tu6_plane_count(image->vk.format) == 2) {
       image->total_size = fdl6_layout_multiplanar_image(
          &image->layout[0], &image->layout[1], image->vk.mip_levels);
