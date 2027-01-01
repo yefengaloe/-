@@ -108,7 +108,7 @@ with_lock(){
  n=0
  while ! mkdir "$LOCK" 2>/dev/null; do
    MT=$(stat -c '%Y' "$LOCK" 2>/dev/null); NOW=$(date +%s 2>/dev/null)
-   if [ -n "$MT" ] && [ -n "$NOW" ]; then [ $((NOW-MT)) -gt 5 ] && rm -rf "$LOCK"; fi
+   if [ -n "$MT" ] && [ -n "$NOW" ]; then [ $((NOW-MT)) -gt 60 ] && rm -rf "$LOCK"; fi
    n=$((n+1)); [ "$n" -lt 8 ] || return 1
    sleep 1
  done
