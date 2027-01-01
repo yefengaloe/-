@@ -1,6 +1,0 @@
-debug.hwui.renderer=skiagl
-debug.renderengine.backend=skiavk
-ro.egl.blobcache.multifile=true
-ro.egl.blobcache.multifile_limit=134217728
-sys.mem.swappiness_on_start=80
-sys.mem.swappiness_on_launcher=80
