@@ -2,7 +2,7 @@ import { exec, moduleInfo, toast } from './kernelsu.js';
 const $=id=>document.getElementById(id);
 let busy=false,moduleDir='';
 const groups=[
-{title:'GPU',icon:'◈',items:[['gpu_pwrlevel','KGSL 最大性能等级','0'],['gpu_maxfreq','GPU 频率上限','900 MHz'],['gpu_idle','GPU 空闲计时器','60 ms']]},
+{title:'GPU',icon:'◈',items:[['gpu_pwrlevel','KGSL 最大性能等级','0'],['gpu_maxfreq','GPU 频率上限','900 MHz'],['gpu_idle','GPU 空闲计时器','60']]},
 {title:'CPU',icon:'⌁',items:[['uclamp_min','Top-app uclamp.min','10'],['uclamp_latency','Top-app latency_sensitive','1'],['cpu7_max','CPU7 频率上限','2995 MHz'],['thermal_cpu7','温控 CPU7 target','2995 MHz']]},
 {title:'DDR / LLCC',icon:'▦',items:[['ddr_max','DDR BWMON 上限','硬件最高 OPP'],['llcc_max','LLCC BWMON 上限','硬件最高 OPP']]},
 {title:'VM',icon:'◫',items:[['swappiness','Swappiness','80'],['page_cluster','Page cluster','0']]},
