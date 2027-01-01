@@ -29,17 +29,18 @@ async function refresh(){
    $('apply-state').textContent='请先重启设备，完成原值快照后再操作';
    return;
   }
-  let on=0,total=0;$('master').disabled=busy;
+  let on=0,total=0,matched=0;$('master').disabled=busy;
   out.split('\n').forEach(line=>{
    const p=line.split('|');
    if(p[0]==='SUMMARY'){on=+p[1];total=+p[2];return;}
    if(p.length<5)return;
-   const key=p[0],enabled=p[1],available=p[2],actual=p[3],sw=$('sw-'+key),meta=$('actual-'+key);
+   const key=p[0],enabled=p[1],available=p[2],actual=p[3],target=p[4],sw=$('sw-'+key),meta=$('actual-'+key);
+   if(enabled==='1'&&available==='1'&&actual===target)matched++;
    if(sw){sw.checked=enabled==='1';sw.dataset.unavailable=available!=='1'?'1':'0';sw.disabled=busy||sw.dataset.unavailable==='1';}
-   if(meta)meta.textContent='当前：'+actual+(available==='1'?'':' · 节点不可用');
+   if(meta)meta.textContent='当前：'+actual+(available!=='1'?' · 不可用':(enabled==='1'&&actual!==target?' · 未匹配目标':''));
   });
   $('master').checked=on===total;$('master').indeterminate=on>0&&on<total;
-  $('master-state').textContent=on+'/'+total+' 项已启用';$('apply-state').textContent='状态已从设备读取';
+  $('master-state').textContent=on+'/'+total+' 项开关启用 · '+matched+' 项目标匹配';$('apply-state').textContent='状态已从设备读取';
  }catch(e){$('apply-state').textContent=e.message;toast(e.message);}
 }
 function setBusy(v){$('master').disabled=v;document.querySelectorAll('.switch input').forEach(x=>{x.disabled=v||x.dataset.unavailable==='1';});}
