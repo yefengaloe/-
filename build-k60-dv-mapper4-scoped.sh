@@ -445,7 +445,7 @@ grep -q 'k60_get_mapper4' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "Lazy Ma
 grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x124 selector is absent"
 grep -q 'hnd->hal_format == 0x7fa30c06' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x7fa30c06 QCOM selector is absent"
 grep -q '{0x7fa30c06, YCbCr, 2, DRM_FORMAT_NV12}' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "HAL 0x7fa30c06 NV12 YUV mapping is absent"
-grep -q 'K60_NV12_UBWC_QCOM_BASIC_OK' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "NV12 UBWC QCOM diagnostics are absent"
+grep -q 'K60_NV12_UBWC_MAPPER4_BASIC_OK' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "NV12 UBWC QCOM diagnostics are absent"
 grep -q 'K60_QCOM_CREATE_FAIL stage=module_identity' "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" || die "QCOM create-stage diagnostics are absent"
 if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c"; then
     die "Global Mapper4 AUTO fallback remains enabled"
