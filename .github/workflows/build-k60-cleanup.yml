@@ -1,0 +1,37 @@
+name: Build K60 cleanup module
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/build-k60-cleanup.yml
+permissions:
+  contents: read
+  actions: write
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout optimized module sources
+        uses: actions/checkout@v4
+        with:
+          ref: k60-cleanup-v6.3.27
+      - name: Assemble KernelSU module
+        shell: bash
+        run: |
+          set -e
+          mkdir -p package/turnip
+          for f in MESA-LICENSE README_v6.3_CN.txt action.sh boot-completed.sh bus_vm_tune.sh customize.sh module.prop post-fs-data.sh rec_fix.sh service.sh system.prop warm.dex; do
+            cp "$f" package/
+          done
+          cp vulkan.adreno.so package/turnip/vulkan.adreno.so
+          chmod 0755 package/action.sh package/boot-completed.sh package/customize.sh package/post-fs-data.sh package/rec_fix.sh package/service.sh package/bus_vm_tune.sh
+          chmod 0644 package/module.prop package/system.prop package/warm.dex package/MESA-LICENSE package/README_v6.3_CN.txt package/turnip/vulkan.adreno.so
+          cd package
+          zip -qr ../K60_Turnip_GPU900_Balanced_v6.3.27_KSU.zip .
+      - name: Publish installable ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: K60_Turnip_GPU900_Balanced_v6.3.27_KSU
+          path: K60_Turnip_GPU900_Balanced_v6.3.27_KSU.zip
+          if-no-files-found: error
+          retention-days: 14
