@@ -29,6 +29,18 @@ save_snapshot(){
 }
 write_node(){ k=$1; val=$2; n=$(node_for "$k"); [ -n "$n" ] && [ -r "$n" ] && [ -w "$n" ] || return 1; printf '%s\n' "$val" > "$n" 2>/dev/null || return 1; [ "$(cat "$n" 2>/dev/null)" = "$val" ]; }
 write_prop(){ k=$1; val=$2; p=$(prop_for "$k"); rp -n "$p" "$val" >/dev/null 2>&1 || return 1; [ "$(rp "$p" 2>/dev/null)" = "$val" ]; }
+bw_target_valid(){
+ k=$1
+ case "$k" in
+ ddr_max) B=/sys/devices/system/cpu/bus_dcvs/DDR;;
+ llcc_max) B=/sys/devices/system/cpu/bus_dcvs/LLCC;;
+ *) return 1;;
+ esac
+ V=$(cat "$B/hw_max_freq" 2>/dev/null)
+ case "$V" in ''|*[!0-9]*) return 1;; esac
+ AV=$(cat "$B/available_frequencies" 2>/dev/null)
+ case " $AV " in *" $V "*) return 0;; *) return 1;; esac
+}
 thermal_apply(){
  [ -f "$THERMAL" ] && [ -r "$THERMAL" ] && [ -w "$(dirname "$THERMAL")" ] || return 1
  if [ ! -f "$SNAP/thermal_file" ]; then
@@ -53,7 +65,7 @@ thermal_apply(){
  T=$THERMAL.k60tmp.$$
  awk '/^\[/{in_cpu7=($0=="[NORMAL-SS-CPU7]")} in_cpu7&&$1=="target"&&!done{line=$0;indent=line;sub(/[^[:space:]].*$/,"",indent);body=substr(line,length(indent)+1);if(sub(/^target[[:space:]]+[0-9]+/,"target\t2995200",body)){$0=indent body;done=1}} {print} END{if(!done)exit 2}' "$THERMAL" > "$T" 2>/dev/null || { rm -f "$T"; return 1; }
  awk 'function hdr(s){return s~/^\[[^]]+\]$/} /^[[:space:]]*$/||/^[[:space:]]*[#;]/{next} {if(hdr($0)){if(seen[$0]++)bad=1;sections++;cur=$0;rows[cur]=0}else if(cur=="")bad=1;else rows[cur]++} END{if(bad||sections<3||!rows["[NORMAL-SS-CPU7]"])exit 1;for(s in rows)if(rows[s]<1)exit 1}' "$T" || { rm -f "$T"; return 1; }
- chown --reference="$THERMAL" "$T" 2>/dev/null; chmod --reference="$THERMAL" "$T" 2>/dev/null; mv -f "$T" "$THERMAL" || return 1
+ chown root:system "$T" 2>/dev/null || { rm -f "$T"; return 1; }; chmod 0644 "$T" 2>/dev/null || { rm -f "$T"; return 1; }; mv -f "$T" "$THERMAL" || return 1
  awk '/^\[NORMAL-SS-CPU7\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{if($2=="2995200")ok=1;exit} END{exit !ok}' "$THERMAL"
 }
 restore_key(){
@@ -63,9 +75,24 @@ restore_key(){
  else n=$(node_for "$k"); V=$(cat "$f" 2>/dev/null); [ -n "$V" ] && write_node "$k" "$V" || return 1; fi
  rm -f "$f"
 }
-apply_key(){ k=$1; p=$(prop_for "$k"); val=$(target_for "$k"); [ -n "$val" ] || return 1; if [ "$k" = thermal_cpu7 ]; then thermal_apply; return $?; fi; save_snapshot "$k" || return 1; if [ -n "$p" ]; then write_prop "$k" "$val"; else write_node "$k" "$val"; fi; }
+apply_key(){ k=$1; p=$(prop_for "$k"); val=$(target_for "$k"); [ -n "$val" ] || return 1; case "$k" in ddr_max|llcc_max) bw_target_valid "$k" || return 1;; esac; if [ "$k" = thermal_cpu7 ]; then thermal_apply; return $?; fi; save_snapshot "$k" || return 1; if [ -n "$p" ]; then write_prop "$k" "$val"; else write_node "$k" "$val"; fi; }
 run_toggle(){ k=$1; enabled=$2; case " $KEYS " in *" $k "*) ;; *) return 2;; esac; if [ "$enabled" = 1 ]; then set_enabled "$k" 1 || return 1; apply_key "$k"; rc=$?; if [ "$rc" -ne 0 ]; then restore_key "$k" >/dev/null 2>&1; set_enabled "$k" 0; return 1; fi; return 0; else restore_key "$k" || return 1; set_enabled "$k" 0; fi; }
-with_lock(){ n=0; while ! mkdir "$LOCK" 2>/dev/null; do n=$((n+1)); [ "$n" -lt 20 ] || return 1; sleep 1; done; trap 'rmdir "$LOCK" 2>/dev/null' EXIT HUP INT TERM; "$@"; rc=$?; rmdir "$LOCK" 2>/dev/null; trap - EXIT HUP INT TERM; return "$rc"; }
+with_lock(){
+ n=0
+ while ! mkdir "$LOCK" 2>/dev/null; do
+   H=$(cat "$LOCK/pid" 2>/dev/null)
+   if [ -n "$H" ] && ! kill -0 "$H" 2>/dev/null; then rm -rf "$LOCK"; continue; fi
+   if [ -z "$H" ]; then MT=$(stat -c '%Y' "$LOCK" 2>/dev/null); NOW=$(date +%s 2>/dev/null); case "$MT:$NOW" in *[!0-9:]*) ;; *) [ $((NOW-MT)) -gt 15 ] && rm -rf "$LOCK";; esac; fi
+   n=$((n+1)); [ "$n" -lt 20 ] || return 1; sleep 1
+ done
+ printf '%s\\n' "$" > "$LOCK/pid"
+ trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT
+ trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; exit 1' HUP INT TERM
+ "$@"; rc=$?
+ rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null
+ trap - EXIT HUP INT TERM
+ return "$rc"
+}
 do_init(){ rc=0; for k in $KEYS; do grep -q "^$k=" "$CFG" 2>/dev/null || set_enabled "$k" 1; if [ "$(get_enabled "$k")" = 1 ]; then apply_key "$k" >/dev/null 2>&1 || rc=1; fi; done; return "$rc"; }
 do_toggle(){ run_toggle "$1" "$2"; }
 do_all(){ val=$1; rc=0; for k in $KEYS; do run_toggle "$k" "$val" || rc=1; done; return "$rc"; }
@@ -75,7 +102,7 @@ status(){
  if [ -n "$p" ]; then actual=$(rp "$p" 2>/dev/null); [ -n "$actual" ] || actual="(unset)"
  elif [ "$k" = thermal_cpu7 ]; then actual=$(awk '/^\[NORMAL-SS-CPU7\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{print $2;exit}' "$THERMAL" 2>/dev/null); [ -n "$actual" ] || actual=unavailable
  else actual=$(cat "$n" 2>/dev/null); [ -n "$actual" ] || actual=unavailable; fi
- available=1; if [ "$k" = thermal_cpu7 ]; then [ -f "$THERMAL" ] || available=0; curcpu=$(awk '/^\[NORMAL-SS-CPU7\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{print $2;exit}' "$THERMAL" 2>/dev/null); if [ "$curcpu" = 2995200 ] && [ ! -f "$SNAP/thermal_file" ] && [ ! -s /data/vendor/thermal/decrypt.txt ]; then available=0; fi; elif [ -n "$p" ]; then rp "$p" >/dev/null 2>&1 || [ "$actual" = "(unset)" ] || available=0; else [ -r "$n" ] && [ -w "$n" ] || available=0; fi
+ available=1; if [ "$k" = thermal_cpu7 ]; then [ -f "$THERMAL" ] || available=0; curcpu=$(awk '/^\[NORMAL-SS-CPU7\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{print $2;exit}' "$THERMAL" 2>/dev/null); if [ "$curcpu" = 2995200 ] && [ ! -f "$SNAP/thermal_file" ] && [ ! -s /data/vendor/thermal/decrypt.txt ]; then available=0; fi; elif [ -n "$p" ]; then rp "$p" >/dev/null 2>&1 || [ "$actual" = "(unset)" ] || available=0; else [ -r "$n" ] && [ -w "$n" ] || available=0; case "$k" in ddr_max|llcc_max) bw_target_valid "$k" || available=0;; esac; fi
  printf '%s|%s|%s|%s|%s\n' "$k" "$e" "$available" "$actual" "$target"
  done
  printf 'SUMMARY|%s|%s\n' "$on" "$total"
