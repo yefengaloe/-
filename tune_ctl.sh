@@ -81,10 +81,13 @@ status(){
  printf 'SUMMARY|%s|%s\n' "$on" "$total"
 }
 detect(){
- echo "HWUI=$(getprop debug.hwui.renderer)"; echo "RENDERENGINE=$(getprop debug.renderengine.backend)"
+ HWUI=$(getprop debug.hwui.renderer); RE=$(getprop debug.renderengine.backend)
+ case "$HWUI" in skiagl) echo "HWUI_API=OpenGL_ES ($HWUI)";; skiavk) echo "HWUI_API=Vulkan ($HWUI)";; *) echo "HWUI_API=unknown ($HWUI)";; esac
+ case "$RE" in skiagl) echo "RENDERENGINE_API=OpenGL_ES ($RE)";; skiavk) echo "RENDERENGINE_API=Vulkan ($RE)";; *) echo "RENDERENGINE_API=unknown ($RE)";; esac
  echo "SF_RENDERENGINE=$(dumpsys SurfaceFlinger 2>/dev/null | grep -i -m 3 -E 'renderengine|backend|vulkan|gles')"
+ TINO=$(stat -c '%i' "$MODDIR/turnip/vulkan.adreno.so" 2>/dev/null)
  echo VULKAN_DRIVER_MAPS_BEGIN
- for f in /proc/[0-9]*/maps; do [ -r "$f" ] || continue; grep -q 'vulkan.adreno.so' "$f" 2>/dev/null || continue; pid=${f#/proc/}; pid=${pid%/maps}; name=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null); line=$(grep -m 1 'vulkan.adreno.so' "$f" 2>/dev/null); case "$line" in *k60_vulkan/turnip*) drv=Turnip;; *) drv=vendor/stock-or-other;; esac; printf 'PID=%s PROCESS=%s DRIVER=%s MAP=%s\n' "$pid" "$name" "$drv" "$line"; done
+ for f in /proc/[0-9]*/maps; do [ -r "$f" ] || continue; grep -q 'vulkan.adreno.so' "$f" 2>/dev/null || continue; pid=${f#/proc/}; pid=${pid%/maps}; name=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null); line=$(grep -m 1 'vulkan.adreno.so' "$f" 2>/dev/null); ino=$(echo "$line" | awk '{print $5}'); if [ -n "$TINO" ] && [ "$ino" = "$TINO" ]; then drv=Turnip; else drv=stock_or_other; fi; printf 'PID=%s PROCESS=%s DRIVER=%s MAP=%s\n' "$pid" "$name" "$drv" "$line"; done
  echo VULKAN_DRIVER_MAPS_END
 }
 case "$1" in init) with_lock do_init;; toggle) [ "$#" = 3 ] || exit 2; with_lock do_toggle "$2" "$3";; all) [ "$#" = 2 ] || exit 2; with_lock do_all "$2";; status) status;; detect) detect;; *) echo "Usage: $0 {init|toggle KEY 0|1|all 0|1|status|detect}"; exit 2;; esac
