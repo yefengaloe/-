@@ -1,0 +1,62 @@
+name: Inspect K60 DV precrash capture
+
+on:
+  push:
+    paths:
+      - '.github/workflows/inspect-k60-dv-precrash.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Extract and summarize capture
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import pathlib, zipfile, re, collections
+          zpath=pathlib.Path("K60_DV_MAPPER4_PRECRASH.zip")
+          out=pathlib.Path("precrash_extracted"); out.mkdir()
+          with zipfile.ZipFile(zpath) as z:
+              print("=== ZIP CONTENTS ===")
+              for x in z.infolist(): print(x.file_size, x.filename)
+              bad=z.testzip(); print("ZIP_CRC_CHECK", "PASS" if bad is None else "FAIL "+bad)
+              z.extractall(out)
+          files=[p for p in out.rglob("*") if p.is_file()]
+          report=[]
+          def emit(s=""): print(s); report.append(s)
+          tag=re.compile(r"K60_DV_(?:MAPPER4|AHB|EXPLICIT|)")
+          crash=re.compile(r"SIGABRT|Fatal signal|Abort message|Failed to create a valid texture|GaneshBackendTexture|GetAndroidHardwareBufferProperties|AsVkFormat|surfaceflinger|4224x1896|0x124|VK_ERROR_INVALID_EXTERNAL_HANDLE",re.I)
+          for p in files:
+              lines=p.read_text(errors="replace").splitlines()
+              emit(f"\\n=== {p.relative_to(out)} size={p.stat().st_size} lines={len(lines)} ===")
+              if p.name=="system_info.txt":
+                  for l in lines: emit(l)
+                  continue
+              if "tombstone" in p.name.lower():
+                  for l in lines[:260]: emit(l)
+                  continue
+              tagidx=[i for i,l in enumerate(lines) if tag.search(l)]
+              emit("TAG_LINE_COUNT="+str(len(tagidx)))
+              counts=collections.Counter(re.search(r"K60_DV_[A-Z0-9_]+",lines[i]).group() for i in tagidx)
+              for k,v in sorted(counts.items()): emit(f"TAG {k}={v}")
+              emit("--- ALL DIAGNOSTIC TAG LINES ---")
+              chosen=tagidx if len(tagidx)<=1000 else tagidx[:500]+tagidx[-500:]
+              for i in chosen: emit(lines[i])
+              hits=[i for i,l in enumerate(lines) if crash.search(l)]
+              emit("CRASH_RELEVANT_COUNT="+str(len(hits)))
+              chosen=hits if len(hits)<=300 else hits[:150]+hits[-150:]
+              for i in chosen: emit(lines[i])
+          pathlib.Path("precrash_report.txt").write_text("\\n".join(report)+"\\n")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: K60-DV-PRECRASH-INSPECTED
+          path: |
+            precrash_extracted/
+            precrash_report.txt
+          if-no-files-found: error
+          retention-days: 7
