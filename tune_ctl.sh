@@ -80,16 +80,15 @@ run_toggle(){ k=$1; enabled=$2; case " $KEYS " in *" $k "*) ;; *) return 2;; esa
 with_lock(){
  n=0
  while ! mkdir "$LOCK" 2>/dev/null; do
-   H=$(cat "$LOCK/pid" 2>/dev/null)
-   if [ -n "$H" ] && ! kill -0 "$H" 2>/dev/null; then rm -rf "$LOCK"; continue; fi
-   if [ -z "$H" ]; then MT=$(stat -c '%Y' "$LOCK" 2>/dev/null); NOW=$(date +%s 2>/dev/null); case "$MT:$NOW" in *[!0-9:]*) ;; *) [ $((NOW-MT)) -gt 15 ] && rm -rf "$LOCK";; esac; fi
-   n=$((n+1)); [ "$n" -lt 20 ] || return 1; sleep 1
+   MT=$(stat -c '%Y' "$LOCK" 2>/dev/null); NOW=$(date +%s 2>/dev/null)
+   case "$MT:$NOW" in *[!0-9:]*) ;; *) [ $((NOW-MT)) -gt 30 ] && rm -rf "$LOCK";; esac
+   n=$((n+1)); [ "$n" -lt 40 ] || return 1
+   sleep 1
  done
- printf '%s\n' "$" > "$LOCK/pid"
- trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null' EXIT
- trap 'rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null; exit 1' HUP INT TERM
+ trap 'rmdir "$LOCK" 2>/dev/null' EXIT
+ trap 'rmdir "$LOCK" 2>/dev/null; exit 1' HUP INT TERM
  "$@"; rc=$?
- rm -f "$LOCK/pid"; rmdir "$LOCK" 2>/dev/null
+ rmdir "$LOCK" 2>/dev/null
  trap - EXIT HUP INT TERM
  return "$rc"
 }
