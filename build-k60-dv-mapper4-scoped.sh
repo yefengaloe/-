@@ -226,30 +226,6 @@ pairs = [
    mesa_logi("K60_QCOM_CREATE stage=perform_lookup_legacy available=%d",
              gr->perform != NULL);
 
-   /*
-    * Some device Gralloc modules expose a Gralloc1 open method while
-    * incorrectly/legacy-reporting module_api_version <= 0.3. If the
-    * legacy perform callback is absent, probe the Gralloc1 device and
-    * its QCOM-specific PERFORM descriptor before rejecting the provider.
-    */
-   if (!gr->perform && gr->gralloc_module->methods &&
-       gr->gralloc_module->methods->open) {
-      int gralloc1_err = 0;
-      mesa_logi("K60_QCOM_CREATE stage=gralloc1_fallback_begin");
-      gralloc1_err = gralloc1_open(gr->gralloc_module, &gr->gralloc1_device);
-      mesa_logi("K60_QCOM_CREATE stage=gralloc1_fallback_open ret=%d device=%p",
-                gralloc1_err, gr->gralloc1_device);
-      if (!gralloc1_err && gr->gralloc1_device &&
-          gr->gralloc1_device->getFunction) {
-         gr->perform = (int (*)(void *, int, ...))
-            gr->gralloc1_device->getFunction(gr->gralloc1_device,
-                                             GRALLOC1_FUNCTION_PERFORM);
-         gr->perform_handle = gr->gralloc1_device;
-         mesa_logi("K60_QCOM_CREATE stage=gralloc1_fallback_perform available=%d",
-                   gr->perform != NULL);
-      }
-   }
-
    if (!gr->perform) {
       mesa_loge("K60_QCOM_CREATE_FAIL stage=perform_lookup");
       goto fail;
@@ -313,7 +289,7 @@ hybrid = r"""
 /*
  * K60: keep Mapper4 and QCOM out of the global AUTO provider list. The
  * upstream fallback handles ordinary buffers; Mapper4 is selected only for
- * P010 HAL 0x124, while legacy QCOM Gralloc is selected only for NV12 UBWC.
+ * P010 HAL 0x124 and NV12 UBWC both use the Mapper4 metadata provider.
  */
 static simple_mtx_t k60_mapper4_mutex = SIMPLE_MTX_INITIALIZER;
 
@@ -321,7 +297,6 @@ struct k60_hybrid_gralloc {
    struct u_gralloc base;
    struct u_gralloc *fallback;
    struct u_gralloc *mapper4;
-   struct u_gralloc *qcom;
 };
 
 static struct u_gralloc *
@@ -339,20 +314,6 @@ k60_get_mapper4(struct k60_hybrid_gralloc *gr)
 }
 
 static struct u_gralloc *
-k60_get_qcom(struct k60_hybrid_gralloc *gr)
-{
-   struct u_gralloc *qcom;
-
-   simple_mtx_lock(&k60_mapper4_mutex);
-   if (!gr->qcom)
-      gr->qcom = u_gralloc_qcom_create();
-   qcom = gr->qcom;
-   simple_mtx_unlock(&k60_mapper4_mutex);
-
-   return qcom;
-}
-
-static struct u_gralloc *
 k60_select_gralloc(struct k60_hybrid_gralloc *gr,
                    struct u_gralloc_buffer_handle *hnd)
 {
@@ -360,7 +321,7 @@ k60_select_gralloc(struct k60_hybrid_gralloc *gr,
       return k60_get_mapper4(gr);
 
    if (hnd->hal_format == 0x7fa30c06)
-      return k60_get_qcom(gr);
+      return k60_get_mapper4(gr);
 
    return gr->fallback;
 }
@@ -418,19 +379,13 @@ k60_hybrid_destroy(struct u_gralloc *base)
 {
    struct k60_hybrid_gralloc *gr = (struct k60_hybrid_gralloc *)base;
    struct u_gralloc *mapper4;
-   struct u_gralloc *qcom;
-
    simple_mtx_lock(&k60_mapper4_mutex);
    mapper4 = gr->mapper4;
-   qcom = gr->qcom;
    gr->mapper4 = NULL;
-   gr->qcom = NULL;
    simple_mtx_unlock(&k60_mapper4_mutex);
 
    if (mapper4)
       mapper4->ops.destroy(mapper4);
-   if (qcom)
-      qcom->ops.destroy(qcom);
    if (gr->fallback)
       gr->fallback->ops.destroy(gr->fallback);
    FREE(gr);
@@ -444,7 +399,7 @@ k60_hybrid_create(void)
    if (!gr)
       return NULL;
 
-   /* Keep both vendor-specific providers lazy; use upstream fallback otherwise. */
+   /* Keep Mapper4 lazy; use upstream fallback otherwise. */
    gr->fallback = u_gralloc_fallback_create();
    if (!gr->fallback) {
       FREE(gr);
@@ -457,7 +412,7 @@ k60_hybrid_create(void)
 
    mesa_logi("K60 ordinary-buffer provider: upstream fallback");
 
-   mesa_logi("Using K60 scoped dispatcher: HAL 0x124=Mapper4, HAL 0x7fa30c06=QCOM");
+   mesa_logi("Using K60 scoped dispatcher: HAL 0x124/0x7fa30c06=Mapper4");
    return &gr->base;
 }
 #endif
@@ -490,7 +445,7 @@ grep -q 'k60_get_mapper4' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "Lazy Ma
 grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x124 selector is absent"
 grep -q 'hnd->hal_format == 0x7fa30c06' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x7fa30c06 QCOM selector is absent"
 grep -q '{0x7fa30c06, YCbCr, 2, DRM_FORMAT_NV12}' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "HAL 0x7fa30c06 NV12 YUV mapping is absent"
-grep -q 'K60_NV12_UBWC_QCOM_BASIC_OK' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "NV12 UBWC QCOM diagnostics are absent"
+grep -q 'K60_NV12_UBWC_MAPPER4_BASIC_OK' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "NV12 UBWC QCOM diagnostics are absent"
 grep -q 'K60_QCOM_CREATE_FAIL stage=module_identity' "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" || die "QCOM create-stage diagnostics are absent"
 if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c"; then
     die "Global Mapper4 AUTO fallback remains enabled"
@@ -648,7 +603,24 @@ pairs = [
 ("""   out->num_planes = layouts.size();
 
    int fd_index = 0;""",
-"""   out->num_planes = layouts.size();
+"""   if (hnd->hal_format == 0x7fa30c06) {
+      mesa_logi("K60_NV12_MAPPER4_RAW_LAYOUTS count=%u native_fds=%d fourcc=0x%x modifier=0x%llx",
+                (unsigned)layouts.size(), hnd->handle->numFds,
+                drm_fourcc, (unsigned long long)drm_modifier);
+      for (uint32_t i = 0; i < layouts.size(); i++) {
+         mesa_logi("K60_NV12_MAPPER4_RAW_PLANE i=%u offset=%lld stride=%lld width=%lld height=%lld sample_bits=%u components=%zu",
+                   i, (long long)layouts[i].offsetInBytes,
+                   (long long)layouts[i].strideInBytes,
+                   (long long)layouts[i].widthInSamples,
+                   (long long)layouts[i].heightInSamples,
+                   layouts[i].sampleIncrementInBits,
+                   layouts[i].components.size());
+      }
+      /* Probe only: do not import an unverified NV12 UBWC plane layout. */
+      return -ENOTSUP;
+   }
+
+   out->num_planes = layouts.size();
    mesa_logi("K60_DV_MAPPER4_LAYOUTS count=%u native_fds=%d",
              (unsigned)layouts.size(), hnd->handle->numFds);
 
@@ -748,7 +720,7 @@ python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PYVKDIAG'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1]); s = p.read_text(encoding="utf-8")
 helper_anchor = "struct u_gralloc *\nvk_android_get_ugralloc(void)\n{\n   static once_flag once = ONCE_FLAG_INIT;\n   call_once(&once, vk_android_init_ugralloc_once);\n   return _gralloc;\n}\n"
-helper = "struct u_gralloc *\nvk_android_get_ugralloc(void)\n{\n   static once_flag once = ONCE_FLAG_INIT;\n   call_once(&once, vk_android_init_ugralloc_once);\n   return _gralloc;\n}\n\n/* K60: exact-format provider selection for Qualcomm Venus NV12 UBWC. */\nstatic struct u_gralloc *_k60_qcom_ugralloc;\nstatic once_flag _k60_qcom_ugralloc_once = ONCE_FLAG_INIT;\n\nstatic void\nvk_android_init_k60_qcom_ugralloc_once(void)\n{\n   _k60_qcom_ugralloc = u_gralloc_create(U_GRALLOC_TYPE_QCOM);\n   mesa_logi(\"K60_QCOM_PROVIDER_CREATE result=%s ptr=%p\",\n             _k60_qcom_ugralloc ? \"OK\" : \"FAILED\", _k60_qcom_ugralloc);\n}\n\nstatic struct u_gralloc *\nvk_android_get_ugralloc_for_handle(struct u_gralloc_buffer_handle *hnd)\n{\n   mesa_logi(\"K60_QCOM_PROVIDER_HELPER_ENTER hal=0x%x\",\n             hnd ? hnd->hal_format : 0);\n   if (hnd && hnd->hal_format == 0x7fa30c06) {\n      call_once(&_k60_qcom_ugralloc_once,\n                vk_android_init_k60_qcom_ugralloc_once);\n      mesa_logi(\"K60_QCOM_ROUTE_DISPATCH hal=0x%x provider=QCOM ptr=%p\",\n                hnd->hal_format, _k60_qcom_ugralloc);\n      return _k60_qcom_ugralloc;\n   }\n\n   struct u_gralloc *fallback = vk_android_get_ugralloc();\n   mesa_logi(\"K60_QCOM_ROUTE_DISPATCH hal=0x%x provider=AUTO ptr=%p\",\n             hnd ? hnd->hal_format : 0, fallback);\n   return fallback;\n}\n"
+helper = "struct u_gralloc *\nvk_android_get_ugralloc(void)\n{\n   static once_flag once = ONCE_FLAG_INIT;\n   call_once(&once, vk_android_init_ugralloc_once);\n   return _gralloc;\n}\n\n/* K60: exact-format provider selection for Qualcomm Venus NV12 UBWC. */\nstatic struct u_gralloc *_k60_nv12_mapper4_ugralloc;\nstatic once_flag _k60_nv12_mapper4_ugralloc_once = ONCE_FLAG_INIT;\n\nstatic void\nvk_android_init_k60_nv12_mapper4_ugralloc_once(void)\n{\n   _k60_nv12_mapper4_ugralloc = u_gralloc_imapper_api_create();\n   mesa_logi(\"K60_NV12_MAPPER4_PROVIDER_CREATE result=%s ptr=%p\",\n             _k60_nv12_mapper4_ugralloc ? \"OK\" : \"FAILED\", _k60_nv12_mapper4_ugralloc);\n}\n\nstatic struct u_gralloc *\nvk_android_get_ugralloc_for_handle(struct u_gralloc_buffer_handle *hnd)\n{\n   mesa_logi(\"K60_QCOM_PROVIDER_HELPER_ENTER hal=0x%x\",\n             hnd ? hnd->hal_format : 0);\n   if (hnd && hnd->hal_format == 0x7fa30c06) {\n      call_once(&_k60_nv12_mapper4_ugralloc_once,\n                vk_android_init_k60_nv12_mapper4_ugralloc_once);\n      mesa_logi(\"K60_NV12_MAPPER4_ROUTE_DISPATCH hal=0x%x provider=MAPPER4 ptr=%p\",\n                hnd->hal_format, _k60_nv12_mapper4_ugralloc);\n      return _k60_nv12_mapper4_ugralloc;\n   }\n\n   struct u_gralloc *fallback = vk_android_get_ugralloc();\n   mesa_logi(\"K60_NV12_MAPPER4_ROUTE_DISPATCH hal=0x%x provider=AUTO ptr=%p\",\n             hnd ? hnd->hal_format : 0, fallback);\n   return fallback;\n}\n"
 if s.count(helper_anchor) != 1:
     raise SystemExit("vk_android_get_ugralloc helper anchor mismatch")
 s = s.replace(helper_anchor, helper, 1)
@@ -785,7 +757,7 @@ def add_selected_provider(match):
       vk_android_get_ugralloc_for_handle(&gr_handle);
    mesa_logi("K60_AHB_GRALLOC_ROUTE hal=0x%x provider=%s ptr=%p",
              gr_handle.hal_format,
-             gr_handle.hal_format == 0x7fa30c06 ? "QCOM" : "AUTO",
+             gr_handle.hal_format == 0x7fa30c06 ? "MAPPER4" : "AUTO",
              selected_ugralloc);
    if (!selected_ugralloc) {
       mesa_loge("K60_AHB_GRALLOC_PROVIDER_NULL hal=0x%x", gr_handle.hal_format);
@@ -997,7 +969,7 @@ if 'u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc()' in final_ahb:
     raise SystemExit("FATAL: final AHB basic-info call still uses AUTO provider")
 if 'u_gralloc_get_buffer_color_info(vk_android_get_ugralloc()' in final_ahb:
     raise SystemExit("FATAL: final AHB color-info call still uses AUTO provider")
-if 'K60_QCOM_ROUTE_DISPATCH' not in s or 'K60_QCOM_PROVIDER_CREATE' not in s:
+if 'K60_NV12_MAPPER4_ROUTE_DISPATCH' not in s or 'K60_NV12_MAPPER4_PROVIDER_CREATE' not in s:
     raise SystemExit("FATAL: QCOM provider selector helper is missing")
 print("K60_FINAL_AHB_QCOM_ROUTING=PASS")
 
