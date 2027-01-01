@@ -361,6 +361,8 @@ grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc.c" || die
 grep -q 'hnd->hal_format == 0x7fa30c06' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x7fa30c06 QCOM selector is absent"
 grep -q '{0x7fa30c06, YCbCr, 2, DRM_FORMAT_NV12}' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "HAL 0x7fa30c06 NV12 YUV mapping is absent"
 grep -q 'K60_NV12_UBWC_QCOM_BASIC_OK' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "NV12 UBWC QCOM diagnostics are absent"
+grep -q 'K60_QCOM_NV12_NORMALIZED' "$MESA/src/vulkan/runtime/vk_android.c" || die "NV12 UBWC zero-offset normalization is absent"
+grep -q 'K60_QCOM_NV12_LAYOUT_INVALID' "$MESA/src/vulkan/runtime/vk_android.c" || die "NV12 UBWC FD/stride validation is absent"
 if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c"; then
     die "Global Mapper4 AUTO fallback remains enabled"
 fi
@@ -643,6 +645,35 @@ mandatory = [
     * two-plane P010 before applying the generic max_planes check.
     */
    bool k60_qcom_p010_ubwc = false;
+   bool k60_qcom_nv12_ubwc = false;
+   if (in_hnd->hal_format == 0x7fa30c06 &&
+       info.drm_fourcc == DRM_FORMAT_NV12 &&
+       (info.modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||
+        info.modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | 0x0500000000000002ULL)) &&
+       info.num_planes == 2) {
+      if (info.fds[0] < 0 ||
+          info.fds[1] != info.fds[0] ||
+          info.offsets[0] < 0 ||
+          info.offsets[1] < 0 ||
+          info.strides[0] <= 0 ||
+          info.strides[1] <= 0) {
+         mesa_loge("K60_QCOM_NV12_LAYOUT_INVALID");
+         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+      }
+
+      /*
+       * QCOM's YCbCr query returns the physical UV offset. Turnip's FDL
+       * multiplanar helper reconstructs the contiguous UBWC layout itself,
+       * so explicit plane offsets must be zero to avoid adding the UV
+       * offset twice.
+       */
+      info.offsets[0] = 0;
+      info.offsets[1] = 0;
+      k60_qcom_nv12_ubwc = true;
+      mesa_logi("K60_QCOM_NV12_NORMALIZED planes=2 fd=%d pitch_y=%d pitch_uv=%d offsets=0,0",
+                info.fds[0], info.strides[0], info.strides[1]);
+   }
+
    if (in_hnd->hal_format == 0x124 &&
        info.drm_fourcc == DRM_FORMAT_P010 &&
        info.modifier == 0x0500000000000003ULL &&
@@ -678,7 +709,9 @@ mandatory = [
       }""",
 """      mesa_logi("K60_DV_EXPLICIT_PLANE i=%u fd=%d offset=%d stride=%d",
                 (unsigned)i, info.fds[i], info.offsets[i], info.strides[i]);
-      if (info.offsets[i] == 0 && !k60_qcom_p010_ubwc) {
+      if (info.offsets[i] == 0 &&
+          !k60_qcom_p010_ubwc &&
+          !k60_qcom_nv12_ubwc) {
          is_disjoint = true;
          mesa_loge("disjoint planes (info.offsets[%zu] == 0) unsupported", i);
          break;
@@ -1296,7 +1329,7 @@ FD730 Gen1 quirk: has_scalar_predicates=False; has_early_preamble=False (source-
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled.
-Scoped routing: HAL 0x124 selects Mapper4; HAL 0x7fa30c06 selects the QCOM legacy Gralloc provider; all other HAL formats retain Mesa upstream fallback. HAL 0x124 QCOM UBWC P010 remains normalized from four hardware layout entries to two logical Vulkan planes with zero plane offsets, then Turnip stitches the Y/UV FDL layouts using the QCOM UBWC allocation rules. The 8-bit Venus UBWC format is queried through QCOM perform() and remains DRM_FORMAT_NV12 with the provider-reported QCOM_COMPRESSED modifier and two logical Y/UV planes. Turnip stitches the NV12 Y/UV FDL layouts for QCOM_COMPRESSED or QCOM_COMPRESSED|DX.
+Scoped routing: HAL 0x124 selects Mapper4; HAL 0x7fa30c06 selects the QCOM legacy Gralloc provider; all other HAL formats retain Mesa upstream fallback. HAL 0x124 QCOM UBWC P010 remains normalized from four hardware layout entries to two logical Vulkan planes with zero plane offsets, then Turnip stitches the Y/UV FDL layouts using the QCOM UBWC allocation rules. The 8-bit Venus UBWC format is queried through QCOM perform() and remains DRM_FORMAT_NV12 with the provider-reported QCOM_COMPRESSED modifier and two logical Y/UV planes. Turnip stitches the NV12 Y/UV FDL layouts for QCOM_COMPRESSED or QCOM_COMPRESSED|DX. Before FDL stitching, the exact HAL 0x7fa30c06 import validates shared FD0 and positive plane pitches, then zeroes explicit Y/UV offsets so the helper does not double-add the hardware UV offset.
 
 HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four hardware layout entries must all reference native_handle FD0; FD1 remains the private Qualcomm metadata sidecar. The Vulkan explicit-layout boundary retains the first two data pitches, reports two logical planes with offsets 0,0, and bypasses the generic disjoint-plane heuristic only for this exact HAL/FourCC/modifier case. Turnip then uses fdl6_layout_multiplanar_image() to calculate the UV metadata/data offsets. HAL 0x7fa30c06 uses QCOM legacy GET_YUV_PLANE_INFO plus GET_UBWC_FLAG, so its real Y/UV offsets and QCOM_COMPRESSED modifier are retained; no global provider reorder or broad format reinterpretation is introduced.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
