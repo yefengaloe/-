@@ -608,12 +608,12 @@ pairs = [
                 (unsigned)layouts.size(), hnd->handle->numFds,
                 drm_fourcc, (unsigned long long)drm_modifier);
       for (uint32_t i = 0; i < layouts.size(); i++) {
-         mesa_logi("K60_NV12_MAPPER4_RAW_PLANE i=%u offset=%lld stride=%lld width=%lld height=%lld sample_bits=%u components=%zu",
+         mesa_logi("K60_NV12_MAPPER4_RAW_PLANE i=%u offset=%lld stride=%lld width=%lld height=%lld sample_bits=%lld components=%zu",
                    i, (long long)layouts[i].offsetInBytes,
                    (long long)layouts[i].strideInBytes,
                    (long long)layouts[i].widthInSamples,
                    (long long)layouts[i].heightInSamples,
-                   layouts[i].sampleIncrementInBits,
+                   (long long)layouts[i].sampleIncrementInBits,
                    layouts[i].components.size());
       }
       /* Probe only: do not import an unverified NV12 UBWC plane layout. */
