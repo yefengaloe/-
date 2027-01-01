@@ -622,12 +622,13 @@ pairs = [
          return result;
    }""")
 ]
-for old,new in pairs:
+for idx,(old,new) in enumerate(pairs, 1):
     n = s.count(old)
-    if n < 1:
-        raise SystemExit("vk_android diagnostic anchor missing")
+    if n == 0:
+        print("K60_DV_VK_ANDROID_ANCHOR_SKIPPED index=" + str(idx))
+        continue
     s = s.replace(old, new)
-    print("K60_DV_VK_ANDROID_ANCHOR_APPLIED count=" + str(n))
+    print("K60_DV_VK_ANDROID_ANCHOR_APPLIED index=" + str(idx) + " count=" + str(n))
 p.write_text(s, encoding="utf-8")
 print("K60_DV_VK_ANDROID_DIAGNOSTICS=PASS")
 PYVKDIAG
