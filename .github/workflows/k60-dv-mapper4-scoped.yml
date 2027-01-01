@@ -1,4 +1,4 @@
-name: K60 scoped HAL 0x124 Mapper4 Dolby Vision build
+name: K60 minimal HAL 0x124 Dolby Vision build
 # Rebuild after QCOM DX modifier definition fix.
 
 on:
@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build-scoped-mapper4:
-    name: Mesa 27 / Android 15 / HAL 0x124-only Mapper4
+    name: Mesa 27 / Android 15 / minimal HAL 0x124 Dolby Vision
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -37,10 +37,10 @@ jobs:
       - name: Upload isolated test artifact
         uses: actions/upload-artifact@v4
         with:
-          name: K60-DV-Scoped-HAL0124-Mapper4
+          name: K60-DV-Minimal-HAL0124
           path: |
-            out-dv-mapper4-scoped/vulkan.adreno.so
-            out-dv-mapper4-scoped/K60_Turnip_P010_Mesa27.0_8e3d04e.zip
-            out-dv-mapper4-scoped/build-info.txt
+            out-dv-minimal/vulkan.adreno.so
+            out-dv-minimal/K60_Turnip_P010_Mesa27.0_8e3d04e.zip
+            out-dv-minimal/build-info.txt
           if-no-files-found: error
           retention-days: 14
