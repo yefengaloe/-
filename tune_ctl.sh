@@ -31,7 +31,25 @@ write_node(){ k=$1; val=$2; n=$(node_for "$k"); [ -n "$n" ] && [ -r "$n" ] && [ 
 write_prop(){ k=$1; val=$2; p=$(prop_for "$k"); rp -n "$p" "$val" >/dev/null 2>&1 || return 1; [ "$(rp "$p" 2>/dev/null)" = "$val" ]; }
 thermal_apply(){
  [ -f "$THERMAL" ] && [ -r "$THERMAL" ] && [ -w "$(dirname "$THERMAL")" ] || return 1
- if [ ! -f "$SNAP/thermal_file" ]; then cp -p "$THERMAL" "$SNAP/thermal_file.tmp" 2>/dev/null || return 1; mv -f "$SNAP/thermal_file.tmp" "$SNAP/thermal_file" || return 1; fi
+ if [ ! -f "$SNAP/thermal_file" ]; then
+   CUR=$(awk '/^\\[NORMAL-SS-CPU7\\]/{f=1;next} /^\\[/{f=0} f&&$1=="target"{print $2;exit}' "$THERMAL")
+   BASE=$THERMAL
+   if [ "$CUR" = 2995200 ]; then
+     SRC=/data/vendor/thermal/decrypt.txt
+     [ -s "$SRC" ] || return 1
+     awk -v ref="$SRC" '
+       function hdr(s){return s~/^\\[[^]]+\\]$/}
+       FILENAME==ref {if(/^[[:space:]]*$/||/^[[:space:]]*[#;]/)next;if(hdr($0)){rs[++rn]=$0;rc=rn}else if(rc)rr[rc]++;else bad=1;next}
+       {if(/^[[:space:]]*$/||/^[[:space:]]*[#;]/)next;if(hdr($0)){cs[++cn]=$0;cc=cn}else if(cc)cr[cc]++;else bad=1}
+       END{if(bad||rn<3||cn!=rn)exit 1;for(i=1;i<=rn;i++)if(rs[i]!=cs[i]||cr[i]<rr[i])exit 1;exit 0}
+     ' "$SRC" "$THERMAL" || return 1
+     awk '/^\\[NORMAL-SS-CPU7\\]/{f=1;next} /^\\[/{f=0} f&&$1=="target"{ok=1;exit} END{exit !ok}' "$SRC" || return 1
+     BASE=$SRC
+   fi
+   cp -p "$BASE" "$SNAP/thermal_file.tmp" 2>/dev/null || return 1
+   mv -f "$SNAP/thermal_file.tmp" "$SNAP/thermal_file" || return 1
+   : > "$SNAP/thermal_cpu7"
+ fi
  T=$THERMAL.k60tmp.$$
  awk '/^\[/{in_cpu7=($0=="[NORMAL-SS-CPU7]")} in_cpu7&&$1=="target"&&!done{line=$0;indent=line;sub(/[^[:space:]].*$/,"",indent);body=substr(line,length(indent)+1);if(sub(/^target[[:space:]]+[0-9]+/,"target\t2995200",body)){$0=indent body;done=1}} {print} END{if(!done)exit 2}' "$THERMAL" > "$T" 2>/dev/null || { rm -f "$T"; return 1; }
  awk 'function hdr(s){return s~/^\[[^]]+\]$/} /^[[:space:]]*$/||/^[[:space:]]*[#;]/{next} {if(hdr($0)){if(seen[$0]++)bad=1;sections++;cur=$0;rows[cur]=0}else if(cur=="")bad=1;else rows[cur]++} END{if(bad||sections<3||!rows["[NORMAL-SS-CPU7]"])exit 1;for(s in rows)if(rows[s]<1)exit 1}' "$T" || { rm -f "$T"; return 1; }
@@ -46,7 +64,7 @@ restore_key(){
  rm -f "$f"
 }
 apply_key(){ k=$1; p=$(prop_for "$k"); val=$(target_for "$k"); [ -n "$val" ] || return 1; if [ "$k" = thermal_cpu7 ]; then thermal_apply; return $?; fi; save_snapshot "$k" || return 1; if [ -n "$p" ]; then write_prop "$k" "$val"; else write_node "$k" "$val"; fi; }
-run_toggle(){ k=$1; enabled=$2; case " $KEYS " in *" $k "*) ;; *) return 2;; esac; if [ "$enabled" = 1 ]; then set_enabled "$k" 1 || return 1; apply_key "$k"; else restore_key "$k" || return 1; set_enabled "$k" 0; fi; }
+run_toggle(){ k=$1; enabled=$2; case " $KEYS " in *" $k "*) ;; *) return 2;; esac; if [ "$enabled" = 1 ]; then set_enabled "$k" 1 || return 1; apply_key "$k"; rc=$?; if [ "$rc" -ne 0 ]; then restore_key "$k" >/dev/null 2>&1; set_enabled "$k" 0; return 1; fi; return 0; else restore_key "$k" || return 1; set_enabled "$k" 0; fi; }
 with_lock(){ n=0; while ! mkdir "$LOCK" 2>/dev/null; do n=$((n+1)); [ "$n" -lt 20 ] || return 1; sleep 1; done; trap 'rmdir "$LOCK" 2>/dev/null' EXIT HUP INT TERM; "$@"; rc=$?; rmdir "$LOCK" 2>/dev/null; trap - EXIT HUP INT TERM; return "$rc"; }
 do_init(){ for k in $KEYS; do grep -q "^$k=" "$CFG" 2>/dev/null || set_enabled "$k" 1; [ "$(get_enabled "$k")" = 1 ] && apply_key "$k" >/dev/null 2>&1; done; }
 do_toggle(){ run_toggle "$1" "$2"; }
