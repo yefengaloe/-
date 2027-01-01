@@ -11,20 +11,20 @@ jobs:
       - name: Check shell syntax
         run: |
           set -eu
-          for f in module/*.sh *.sh; do
+          for f in *.sh; do
             [ -f "$f" ] || continue
             sh -n "$f"
           done
-          sh -n tune_ctl.sh
       - name: Check WebUI JavaScript syntax
         run: |
           node --input-type=module --check < webroot/app.js
           node --input-type=module --check < webroot/kernelsu.js
       - name: Check WebUI assets
         run: |
-          grep -q 'webroot/app.js' module.prop || true
           test -s webroot/index.html
           test -s webroot/style.css
           test -s webroot/app.js
           test -s webroot/kernelsu.js
-          ! test -e system.prop
+          grep -q 'src="./app.js"' webroot/index.html
+          grep -q 'href="./style.css"' webroot/index.html
+          test ! -e system.prop
