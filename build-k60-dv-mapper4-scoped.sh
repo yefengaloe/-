@@ -162,6 +162,107 @@ p.write_text(s, encoding="utf-8")
 print("QCOM_P010_LEGACY_FD0_GUARD=PASS (HAL 0x124, P010, 2 logical planes, FD0 only)")
 PYQCOM
 
+# 2.2. Diagnose QCOM provider creation gates without changing provider behavior.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" <<'PYQDIAG'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+pairs = [
+("""   struct qcom_gralloc *gr = CALLOC_STRUCT(qcom_gralloc);
+   int err = 0;
+
+   err = hw_get_module(GRALLOC_HARDWARE_MODULE_ID,
+                       (const hw_module_t **)&gr->gralloc_module);
+
+   if (err)
+      goto fail;
+""",
+"""   struct qcom_gralloc *gr = CALLOC_STRUCT(qcom_gralloc);
+   int err = 0;
+
+   if (!gr) {
+      mesa_loge("K60_QCOM_CREATE_FAIL stage=calloc");
+      return NULL;
+   }
+   mesa_logi("K60_QCOM_CREATE stage=calloc ok");
+   err = hw_get_module(GRALLOC_HARDWARE_MODULE_ID,
+                       (const hw_module_t **)&gr->gralloc_module);
+   mesa_logi("K60_QCOM_CREATE stage=hw_get_module ret=%d module=%p",
+             err, gr->gralloc_module);
+   if (err)
+      goto fail;
+
+   mesa_logi("K60_QCOM_CREATE module name=%s author=%s api=0x%x",
+             gr->gralloc_module->name, gr->gralloc_module->author,
+             gr->gralloc_module->module_api_version);
+"""),
+("""   if (!match)
+      goto fail;
+""",
+"""   if (!match) {
+      mesa_loge("K60_QCOM_CREATE_FAIL stage=module_identity name=%s author=%s",
+                gr->gralloc_module->name, gr->gralloc_module->author);
+      goto fail;
+   }
+   mesa_logi("K60_QCOM_CREATE stage=module_identity matched");
+"""),
+("""      err = gralloc1_open(gr->gralloc_module, &gr->gralloc1_device);
+      if (err)
+         goto fail;
+""",
+"""      err = gralloc1_open(gr->gralloc_module, &gr->gralloc1_device);
+      mesa_logi("K60_QCOM_CREATE stage=gralloc1_open ret=%d device=%p",
+                err, gr->gralloc1_device);
+      if (err)
+         goto fail;
+"""),
+("""   if (!gr->perform)
+      goto fail;
+""",
+"""   mesa_logi("K60_QCOM_CREATE stage=perform_lookup available=%d",
+             gr->perform != NULL);
+   if (!gr->perform) {
+      mesa_loge("K60_QCOM_CREATE_FAIL stage=perform_lookup");
+      goto fail;
+   }
+"""),
+("""   err = gr->perform(gr->perform_handle,
+                     GRALLOC_MODULE_PERFORM_GET_STRIDE,
+                     QCOM_GRALLOC_PROBE_WIDTH,
+                     QCOM_GRALLOC_PROBE_FORMAT,
+                     &out_stride);
+   if (err)
+      goto fail;
+
+   if (out_stride == 0)
+      goto fail;
+""",
+"""   err = gr->perform(gr->perform_handle,
+                     GRALLOC_MODULE_PERFORM_GET_STRIDE,
+                     QCOM_GRALLOC_PROBE_WIDTH,
+                     QCOM_GRALLOC_PROBE_FORMAT,
+                     &out_stride);
+   mesa_logi("K60_QCOM_CREATE stage=perform_get_stride ret=%d stride=%d",
+             err, out_stride);
+   if (err) {
+      mesa_loge("K60_QCOM_CREATE_FAIL stage=perform_get_stride ret=%d", err);
+      goto fail;
+   }
+
+   if (out_stride == 0) {
+      mesa_loge("K60_QCOM_CREATE_FAIL stage=perform_get_stride_zero");
+      goto fail;
+   }
+""")
+]
+for old, new in pairs:
+    if s.count(old) != 1:
+        raise SystemExit("QCOM create diagnostic anchor mismatch")
+    s = s.replace(old, new, 1)
+p.write_text(s, encoding="utf-8")
+print("QCOM_CREATE_STAGE_DIAGNOSTICS=PASS")
+PYQDIAG
+
 # 3.55. Retain Mesa's upstream fallback provider ordering. AUTO is handled
 # by the format-aware dispatcher added below; explicit provider requests and
 # all fallback paths retain the upstream Mapper4-before-QCOM order.
@@ -361,6 +462,7 @@ grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc.c" || die
 grep -q 'hnd->hal_format == 0x7fa30c06' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x7fa30c06 QCOM selector is absent"
 grep -q '{0x7fa30c06, YCbCr, 2, DRM_FORMAT_NV12}' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "HAL 0x7fa30c06 NV12 YUV mapping is absent"
 grep -q 'K60_NV12_UBWC_QCOM_BASIC_OK' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "NV12 UBWC QCOM diagnostics are absent"
+grep -q 'K60_QCOM_CREATE_FAIL stage=module_identity' "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" || die "QCOM create-stage diagnostics are absent"
 if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c"; then
     die "Global Mapper4 AUTO fallback remains enabled"
 fi
