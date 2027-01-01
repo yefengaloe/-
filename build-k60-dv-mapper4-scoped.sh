@@ -725,13 +725,14 @@ pairs = [
    switch (color_info.yuv_color_space) {""",
 """   int color_ret = u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(),
                                                    &gr_handle, &color_info);
-   mesa_logi("K60_DV_AHB_COLOR ret=%d cs=%d range=%d hs=%d vs=%d",
-             color_ret, color_info.yuv_color_space, color_info.sample_range,
-             color_info.horizontal_siting, color_info.vertical_siting);
+   mesa_logi("K60_DV_AHB_COLOR ret=%d", color_ret);
    if (color_ret != 0) {
       mesa_loge("Failed to get u_gralloc_buffer_color_info");
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
    }
+   mesa_logi("K60_DV_AHB_COLOR_INFO cs=%d range=%d hs=%d vs=%d",
+             color_info.yuv_color_space, color_info.sample_range,
+             color_info.horizontal_siting, color_info.vertical_siting);
 
    switch (color_info.yuv_color_space) {"""),
 ("""   p->formatFeatures |= VK_FORMAT_FEATURE_2_MIDPOINT_CHROMA_SAMPLES_BIT_KHR;
