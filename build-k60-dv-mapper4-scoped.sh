@@ -219,8 +219,37 @@ pairs = [
 ("""   if (!gr->perform)
       goto fail;
 """,
-"""   mesa_logi("K60_QCOM_CREATE stage=perform_lookup available=%d",
+"""   mesa_logi("K60_QCOM_CREATE module_methods=%p module_open=%p api_major=%u",
+             gr->gralloc_module->methods,
+             gr->gralloc_module->methods ? gr->gralloc_module->methods->open : NULL,
+             (gr->gralloc_module->module_api_version >> 8) & 0xff);
+   mesa_logi("K60_QCOM_CREATE stage=perform_lookup_legacy available=%d",
              gr->perform != NULL);
+
+   /*
+    * Some device Gralloc modules expose a Gralloc1 open method while
+    * incorrectly/legacy-reporting module_api_version <= 0.3. If the
+    * legacy perform callback is absent, probe the Gralloc1 device and
+    * its QCOM-specific PERFORM descriptor before rejecting the provider.
+    */
+   if (!gr->perform && gr->gralloc_module->methods &&
+       gr->gralloc_module->methods->open) {
+      int gralloc1_err = 0;
+      mesa_logi("K60_QCOM_CREATE stage=gralloc1_fallback_begin");
+      gralloc1_err = gralloc1_open(gr->gralloc_module, &gr->gralloc1_device);
+      mesa_logi("K60_QCOM_CREATE stage=gralloc1_fallback_open ret=%d device=%p",
+                gralloc1_err, gr->gralloc1_device);
+      if (!gralloc1_err && gr->gralloc1_device &&
+          gr->gralloc1_device->getFunction) {
+         gr->perform = (int (*)(void *, int, ...))
+            gr->gralloc1_device->getFunction(gr->gralloc1_device,
+                                             GRALLOC1_FUNCTION_PERFORM);
+         gr->perform_handle = gr->gralloc1_device;
+         mesa_logi("K60_QCOM_CREATE stage=gralloc1_fallback_perform available=%d",
+                   gr->perform != NULL);
+      }
+   }
+
    if (!gr->perform) {
       mesa_loge("K60_QCOM_CREATE_FAIL stage=perform_lookup");
       goto fail;
