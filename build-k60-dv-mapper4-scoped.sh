@@ -768,8 +768,14 @@ pairs = [
    }
 
    switch (info.drm_fourcc) {""",
-"""   int gralloc_ret = u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc_for_handle(&gr_handle),
-                                                       &gr_handle, &info);
+"""   struct u_gralloc *selected_ugralloc =
+      vk_android_get_ugralloc_for_handle(&gr_handle);
+   mesa_logi("K60_QCOM_ROUTE_DISPATCH hal=0x%x provider=%s ptr=%p",
+             gr_handle.hal_format,
+             gr_handle.hal_format == 0x7fa30c06 ? "QCOM" : "AUTO",
+             selected_ugralloc);
+   int gralloc_ret = u_gralloc_get_buffer_basic_info(selected_ugralloc,
+                                                      &gr_handle, &info);
    mesa_logi("K60_DV_AHB_BASIC ret=%d hal=0x%x stride=%d",
              gralloc_ret, gr_handle.hal_format, gr_handle.pixel_stride);
    if (gralloc_ret != 0) {
@@ -828,8 +834,8 @@ for idx, (old, new) in enumerate(pairs, 3):
     s = s.replace(old, new)
     print(f"VK_ANDROID_DIAGNOSTIC_ANCHOR_{idx}_APPLIED={count}")
 
-if not re.search(r"u_gralloc_get_buffer_basic_info\s*\(\s*vk_android_get_ugralloc_for_handle\s*\(\s*&gr_handle\s*\)", s):
-    raise SystemExit("FATAL: final AHB basic-info path lost direct QCOM routing")
+if "K60_QCOM_ROUTE_DISPATCH" not in s or "u_gralloc_get_buffer_basic_info(selected_ugralloc" not in s:
+    raise SystemExit("FATAL: final AHB basic-info path lost explicit QCOM dispatch diagnostic")
 if not re.search(r"u_gralloc_get_buffer_color_info\s*\(\s*vk_android_get_ugralloc_for_handle\s*\(\s*&gr_handle\s*\)", s):
     raise SystemExit("FATAL: final AHB color-info path lost direct QCOM routing")
 print("K60_FINAL_AHB_QCOM_ROUTING=PASS")
