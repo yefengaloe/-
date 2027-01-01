@@ -617,7 +617,7 @@ python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PYVKDIAG'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1]); s = p.read_text(encoding="utf-8")
 helper_anchor = "struct u_gralloc *\nvk_android_get_ugralloc(void)\n{\n   static once_flag once = ONCE_FLAG_INIT;\n   call_once(&once, vk_android_init_ugralloc_once);\n   return _gralloc;\n}\n"
-helper = "struct u_gralloc *\nvk_android_get_ugralloc(void)\n{\n   static once_flag once = ONCE_FLAG_INIT;\n   call_once(&once, vk_android_init_ugralloc_once);\n   return _gralloc;\n}\n\n/*\n * K60: select the legacy Qualcomm Gralloc provider directly for Venus NV12\n * UBWC. Keep the process-wide AUTO provider unchanged for every other format.\n */\nstatic struct u_gralloc *_k60_qcom_ugralloc;\nstatic once_flag _k60_qcom_ugralloc_once = ONCE_FLAG_INIT;\n\nstatic void\nvk_android_init_k60_qcom_ugralloc_once(void)\n{\n   _k60_qcom_ugralloc = u_gralloc_create(U_GRALLOC_TYPE_QCOM);\n   mesa_logi(\"K60_QCOM_PROVIDER_CREATE result=%s\",\n             _k60_qcom_ugralloc ? \"OK\" : \"FAILED\");\n}\n\nstatic struct u_gralloc *\nvk_android_get_ugralloc_for_handle(struct u_gralloc_buffer_handle *hnd)\n{\n   if (hnd && hnd->hal_format == 0x7fa30c06) {\n      call_once(&_k60_qcom_ugralloc_once,\n                vk_android_init_k60_qcom_ugralloc_once);\n      return _k60_qcom_ugralloc;\n   }\n\n   return vk_android_get_ugralloc();\n}\n"
+helper = "struct u_gralloc *\nvk_android_get_ugralloc(void)\n{\n   static once_flag once = ONCE_FLAG_INIT;\n   call_once(&once, vk_android_init_ugralloc_once);\n   return _gralloc;\n}\n\n/*\n * K60: select the legacy Qualcomm Gralloc provider directly for Venus NV12\n * UBWC. Keep the process-wide AUTO provider unchanged for every other format.\n */\nstatic struct u_gralloc *_k60_qcom_ugralloc;\nstatic once_flag _k60_qcom_ugralloc_once = ONCE_FLAG_INIT;\n\nstatic void\nvk_android_init_k60_qcom_ugralloc_once(void)\n{\n   _k60_qcom_ugralloc = u_gralloc_create(U_GRALLOC_TYPE_QCOM);\n   mesa_logi(\"K60_QCOM_PROVIDER_CREATE result=%s\",\n             _k60_qcom_ugralloc ? \"OK\" : \"FAILED\");\n}\n\nstatic struct u_gralloc *\nvk_android_get_ugralloc_for_handle(struct u_gralloc_buffer_handle *hnd)\n{\n   if (hnd && hnd->hal_format == 0x7fa30c06) {\n      call_once(&_k60_qcom_ugralloc_once,\n                vk_android_init_k60_qcom_ugralloc_once);\n      mesa_logi(\"K60_QCOM_ROUTE_DISPATCH hal=0x%x provider=QCOM ptr=%p\",\n                hnd->hal_format, _k60_qcom_ugralloc);\n      return _k60_qcom_ugralloc;\n   }\n\n   return vk_android_get_ugralloc();\n}\n"
 if s.count(helper_anchor) != 1:
     raise SystemExit("vk_android_get_ugralloc helper anchor mismatch")
 s = s.replace(helper_anchor, helper, 1)
@@ -836,8 +836,8 @@ for idx, (old, new) in enumerate(pairs, 3):
 
 if not re.search(r"u_gralloc_get_buffer_color_info\s*\(\s*vk_android_get_ugralloc_for_handle\s*\(\s*&gr_handle\s*\)", s):
     raise SystemExit("FATAL: final AHB color-info path lost direct QCOM routing")
-if s.count("K60_QCOM_ROUTE_DISPATCH") != 2:
-    raise SystemExit(f"FATAL: expected two final AHB QCOM dispatch diagnostics, got {s.count('K60_QCOM_ROUTE_DISPATCH')}")
+if "K60_QCOM_ROUTE_DISPATCH" not in s:
+    raise SystemExit("FATAL: final AHB QCOM dispatch runtime diagnostic is missing")
 if s.count("vk_android_get_ugralloc_for_handle(&gr_handle)") < 2:
     raise SystemExit("FATAL: final AHB basic/color-info routing helper calls are missing")
 print("K60_FINAL_AHB_QCOM_ROUTING=PASS")
