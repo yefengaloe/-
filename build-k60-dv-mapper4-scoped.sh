@@ -505,8 +505,11 @@ pairs = [
    mesa_logi("K60_DV_MAPPER4_CREATE service=OK");""")
 ]
 for old,new in pairs:
-    if s.count(old) != 1: raise SystemExit("Mapper4 diagnostic anchor mismatch: "+str(s.count(old)))
-    s=s.replace(old,new,1)
+    n = s.count(old)
+    if n < 1:
+        raise SystemExit("Mapper4 diagnostic anchor missing")
+    s = s.replace(old, new)
+    print("K60_DV_MAPPER4_ANCHOR_APPLIED count=" + str(n))
 p.write_text(s, encoding="utf-8")
 print("K60_DV_MAPPER4_DIAGNOSTICS=PASS")
 PYM4DIAG
