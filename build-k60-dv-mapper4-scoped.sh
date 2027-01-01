@@ -834,10 +834,10 @@ for idx, (old, new) in enumerate(pairs, 3):
     s = s.replace(old, new)
     print(f"VK_ANDROID_DIAGNOSTIC_ANCHOR_{idx}_APPLIED={count}")
 
-if "K60_QCOM_ROUTE_DISPATCH" not in s or "u_gralloc_get_buffer_basic_info(selected_ugralloc" not in s:
-    raise SystemExit("FATAL: final AHB basic-info path lost explicit QCOM dispatch diagnostic")
 if not re.search(r"u_gralloc_get_buffer_color_info\s*\(\s*vk_android_get_ugralloc_for_handle\s*\(\s*&gr_handle\s*\)", s):
     raise SystemExit("FATAL: final AHB color-info path lost direct QCOM routing")
+if "K60_QCOM_ROUTE_DISPATCH" not in s or "u_gralloc_get_buffer_basic_info(selected_ugralloc" not in s:
+    raise SystemExit("FATAL: final AHB basic-info path lost explicit QCOM dispatch diagnostic")
 print("K60_FINAL_AHB_QCOM_ROUTING=PASS")
 
 for marker in ["K60_DV_QCOM_P010_NORMALIZED", "K60_DV_EXPLICIT_REJECT", "k60_qcom_p010_ubwc", "K60_QCOM_NV12_NORMALIZED", "K60_QCOM_NV12_LAYOUT_INVALID"]:
