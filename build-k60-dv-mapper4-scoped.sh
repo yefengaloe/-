@@ -441,6 +441,7 @@ expected = required | {
     "src/freedreno/common/freedreno_devices.py",
     "src/util/u_gralloc/u_gralloc.c",
     "src/util/u_gralloc/u_gralloc_imapper4_api.cpp",
+    "src/vulkan/runtime/vk_android.c",
     "src/util/u_gralloc/u_gralloc_internal.c",
     "src/util/u_gralloc/u_gralloc_qcom.c",
 }
@@ -556,6 +557,212 @@ grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_inte
 echo "DV_MINIMAL_PATCH_VALIDATION=PASS"
 git -C "$MESA" diff --check
 
+
+# HAL 0x124-only diagnostics. This patch logs metadata results and Vulkan
+# layout/import stages without changing the import decisions.
+python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PYM4DIAG'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]); s = p.read_text(encoding="utf-8")
+pairs = [
+("""   auto ret =
+      mapper->get(native_handle, type,
+                  [&](const auto &get_error, const auto &get_metadata) {
+                     error = get_error;
+                     *metadata = get_metadata;
+                  });
+
+   if (!ret.isOk())
+      error = Error::NO_RESOURCES;
+
+   return error;""",
+"""   auto ret =
+      mapper->get(native_handle, type,
+                  [&](const auto &get_error, const auto &get_metadata) {
+                     error = get_error;
+                     *metadata = get_metadata;
+                  });
+
+   if (!ret.isOk())
+      error = Error::NO_RESOURCES;
+   mesa_logi("K60_DV_MAPPER4_GET type=%d error=%d bytes=%zu",
+             (int)type, (int)error, metadata->size());
+   return error;"""),
+("""   if (gr4->mapper == nullptr)
+      return -EINVAL;
+
+   if (!hnd->handle)
+      return -EINVAL;""",
+"""   if (gr4->mapper == nullptr) {
+      mesa_loge("K60_DV_MAPPER4_BASIC mapper=null");
+      return -EINVAL;
+   }
+   if (!hnd->handle) {
+      mesa_loge("K60_DV_MAPPER4_BASIC handle=null");
+      return -EINVAL;
+   }
+   mesa_logi("K60_DV_MAPPER4_BASIC_BEGIN hal=0x%x stride=%d fds=%d ints=%d",
+             hnd->hal_format, hnd->pixel_stride,
+             hnd->handle->numFds, hnd->handle->numInts);"""),
+("""   out->drm_fourcc = drm_fourcc;
+   out->modifier = drm_modifier;
+
+   auto layouts_opt = GetPlaneLayouts(gr4->mapper, hnd->handle);""",
+"""   out->drm_fourcc = drm_fourcc;
+   out->modifier = drm_modifier;
+   mesa_logi("K60_DV_MAPPER4_FORMAT fourcc=0x%x modifier=0x%llx",
+             drm_fourcc, (unsigned long long)drm_modifier);
+
+   auto layouts_opt = GetPlaneLayouts(gr4->mapper, hnd->handle);"""),
+("""   out->num_planes = layouts.size();
+
+   int fd_index = 0;""",
+"""   out->num_planes = layouts.size();
+   mesa_logi("K60_DV_MAPPER4_LAYOUTS count=%u native_fds=%d",
+             (unsigned)layouts.size(), hnd->handle->numFds);
+
+   int fd_index = 0;"""),
+("""      out->fds[i] = hnd->handle->data[fd_index];
+   }
+
+   return 0;""",
+"""      out->fds[i] = hnd->handle->data[fd_index];
+      mesa_logi("K60_DV_MAPPER4_PLANE i=%u fd_index=%d fd=%d offset=%d stride=%d",
+                i, fd_index, out->fds[i], out->offsets[i], out->strides[i]);
+   }
+   mesa_logi("K60_DV_MAPPER4_BASIC_OK fourcc=0x%x modifier=0x%llx planes=%d",
+             out->drm_fourcc, (unsigned long long)out->modifier, out->num_planes);
+   return 0;"""),
+("""   auto mapper = IMapper::getService();
+   if (!mapper)
+      return NULL;""",
+"""   auto mapper = IMapper::getService();
+   if (!mapper) {
+      mesa_loge("K60_DV_MAPPER4_CREATE service=null");
+      return NULL;
+   }
+   mesa_logi("K60_DV_MAPPER4_CREATE service=OK");""")
+]
+for old,new in pairs:
+    if s.count(old) != 1: raise SystemExit("Mapper4 diagnostic anchor mismatch: "+str(s.count(old)))
+    s=s.replace(old,new,1)
+p.write_text(s, encoding="utf-8")
+print("K60_DV_MAPPER4_DIAGNOSTICS=PASS")
+PYM4DIAG
+
+python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PYVKDIAG'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1]); s = p.read_text(encoding="utf-8")
+pairs = [
+("""   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
+   if (info.num_planes > max_planes)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;""",
+"""   int gralloc_ret = u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info);
+   mesa_logi("K60_DV_EXPLICIT_BASIC ret=%d hal=0x%x max_planes=%d",
+             gralloc_ret, in_hnd->hal_format, max_planes);
+   if (gralloc_ret != 0)
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   mesa_logi("K60_DV_EXPLICIT_INFO fourcc=0x%x modifier=0x%llx planes=%d",
+             info.drm_fourcc, (unsigned long long)info.modifier, info.num_planes);
+   if (info.num_planes > max_planes) {
+      mesa_loge("K60_DV_EXPLICIT_REJECT too_many_planes=%d max=%d",
+                info.num_planes, max_planes);
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }"""),
+("""      if (info.offsets[i] == 0) {
+         is_disjoint = true;
+         break;
+      }""",
+"""      mesa_logi("K60_DV_EXPLICIT_PLANE i=%u fd=%d offset=%d stride=%d",
+                (unsigned)i, info.fds[i], info.offsets[i], info.strides[i]);
+      if (info.offsets[i] == 0) {
+         mesa_loge("K60_DV_EXPLICIT_DISJOINT_REJECT plane=%u fd=%d offset=0",
+                   (unsigned)i, info.fds[i]);
+         is_disjoint = true;
+         break;
+      }"""),
+("""   return vk_gralloc_to_drm_explicit_layout(&gr_handle, out,
+                                            out_layouts, max_planes);""",
+"""   VkResult result = vk_gralloc_to_drm_explicit_layout(&gr_handle, out,
+                                                       out_layouts, max_planes);
+   mesa_logi("K60_DV_AHB_LAYOUT_RESULT result=%d format=0x%x %ux%u stride=%u",
+             result, description.format, description.width, description.height,
+             description.stride);
+   return result;"""),
+("""   /* Verify description. */
+   bool gpu_usage = desc.usage & (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |""",
+"""   /* Verify description. */
+   mesa_logi("K60_DV_AHB_DESC %ux%u layers=%u format=0x%x stride=%u usage=0x%llx",
+             desc.width, desc.height, desc.layers, desc.format, desc.stride,
+             (unsigned long long)desc.usage);
+   bool gpu_usage = desc.usage & (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |"""),
+("""   if (u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc(), &gr_handle,
+                                       &info) != 0) {
+      mesa_loge("Failed to get u_gralloc_buffer_basic_info");
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }
+
+   switch (info.drm_fourcc) {""",
+"""   int gralloc_ret = u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc(),
+                                                       &gr_handle, &info);
+   mesa_logi("K60_DV_AHB_BASIC ret=%d hal=0x%x stride=%d",
+             gralloc_ret, gr_handle.hal_format, gr_handle.pixel_stride);
+   if (gralloc_ret != 0) {
+      mesa_loge("Failed to get u_gralloc_buffer_basic_info");
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }
+   mesa_logi("K60_DV_AHB_INFO fourcc=0x%x modifier=0x%llx planes=%d",
+             info.drm_fourcc, (unsigned long long)info.modifier, info.num_planes);
+
+   switch (info.drm_fourcc) {"""),
+("""   if (u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(), &gr_handle,
+                                       &color_info) != 0) {
+      mesa_loge("Failed to get u_gralloc_buffer_color_info");
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }
+
+   switch (color_info.yuv_color_space) {""",
+"""   int color_ret = u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(),
+                                                   &gr_handle, &color_info);
+   mesa_logi("K60_DV_AHB_COLOR ret=%d cs=%d range=%d hs=%d vs=%d",
+             color_ret, color_info.yuv_color_space, color_info.sample_range,
+             color_info.horizontal_siting, color_info.vertical_siting);
+   if (color_ret != 0) {
+      mesa_loge("Failed to get u_gralloc_buffer_color_info");
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }
+
+   switch (color_info.yuv_color_space) {"""),
+("""   p->formatFeatures |= VK_FORMAT_FEATURE_2_MIDPOINT_CHROMA_SAMPLES_BIT_KHR;
+
+   return VK_SUCCESS;""",
+"""   p->formatFeatures |= VK_FORMAT_FEATURE_2_MIDPOINT_CHROMA_SAMPLES_BIT_KHR;
+   mesa_logi("K60_DV_AHB_FORMAT_OK format=%u external=0x%llx features=0x%llx",
+             p->format, (unsigned long long)p->externalFormat,
+             (unsigned long long)p->formatFeatures);
+
+   return VK_SUCCESS;"""),
+("""   if (format_prop2) {
+      result = get_ahb_buffer_format_properties2(device, buffer, format_prop2);
+      if (result != VK_SUCCESS)
+         return result;
+   }""",
+"""   if (format_prop2) {
+      result = get_ahb_buffer_format_properties2(device, buffer, format_prop2);
+      mesa_logi("K60_DV_AHB_FORMAT_PROPERTIES_RESULT=%d", result);
+      if (result != VK_SUCCESS)
+         return result;
+   }""")
+]
+for old,new in pairs:
+    if s.count(old) != 1: raise SystemExit("vk_android diagnostic anchor mismatch: "+str(s.count(old)))
+    s=s.replace(old,new,1)
+p.write_text(s, encoding="utf-8")
+print("K60_DV_VK_ANDROID_DIAGNOSTICS=PASS")
+PYVKDIAG
+
+
 # Strict allowlist: no global Gralloc/provider-order or unrelated source edits.
 python3 - "$MESA" <<'PYALLOW'
 import subprocess, sys
@@ -577,6 +784,7 @@ allowed = {
     "src/util/u_gralloc/u_gralloc_qcom.c",
     "src/util/u_gralloc/u_gralloc.c",
     "src/util/u_gralloc/u_gralloc_imapper4_api.cpp",
+    "src/vulkan/runtime/vk_android.c",
 }
 if actual != allowed:
     print("Unexpected source diff set.", file=sys.stderr)
