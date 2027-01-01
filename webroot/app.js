@@ -19,8 +19,28 @@ function render(){
 }
 async function command(args){if(!moduleDir)throw new Error('无法读取模块目录');const r=await exec('/system/bin/sh '+moduleDir+'/tune_ctl.sh '+args);if(r.errno!==0)throw new Error((r.stderr||r.stdout||'执行失败').trim());return r.stdout.trim();}
 async function refresh(){
- try{const out=await command('status');let on=0,total=0;out.split('\n').forEach(line=>{const p=line.split('|');if(p[0]==='SUMMARY'){on=+p[1];total=+p[2];return;}if(p.length<5)return;const key=p[0],enabled=p[1],available=p[2],actual=p[3],sw=$('sw-'+key),meta=$('actual-'+key);if(sw){sw.checked=enabled==='1';sw.dataset.unavailable=available!=='1'?'1':'0';sw.disabled=busy||sw.dataset.unavailable==='1';}if(meta)meta.textContent='当前：'+actual+(available==='1'?'':' · 节点不可用');});$('master').checked=on===total;$('master').indeterminate=on>0&&on<total;$('master-state').textContent=on+'/'+total+' 项已启用';$('apply-state').textContent='状态已从设备读取';}
- catch(e){$('apply-state').textContent=e.message;toast(e.message);}
+ try{
+  const out=await command('status');
+  if(out==='INIT_REQUIRED'){
+   $('master').disabled=true;
+   document.querySelectorAll('.switch input').forEach(x=>{x.disabled=true;});
+   $('master').checked=false;$('master').indeterminate=false;
+   $('master-state').textContent='等待首次启动初始化';
+   $('apply-state').textContent='请先重启设备，完成原值快照后再操作';
+   return;
+  }
+  let on=0,total=0;$('master').disabled=busy;
+  out.split('\n').forEach(line=>{
+   const p=line.split('|');
+   if(p[0]==='SUMMARY'){on=+p[1];total=+p[2];return;}
+   if(p.length<5)return;
+   const key=p[0],enabled=p[1],available=p[2],actual=p[3],sw=$('sw-'+key),meta=$('actual-'+key);
+   if(sw){sw.checked=enabled==='1';sw.dataset.unavailable=available!=='1'?'1':'0';sw.disabled=busy||sw.dataset.unavailable==='1';}
+   if(meta)meta.textContent='当前：'+actual+(available==='1'?'':' · 节点不可用');
+  });
+  $('master').checked=on===total;$('master').indeterminate=on>0&&on<total;
+  $('master-state').textContent=on+'/'+total+' 项已启用';$('apply-state').textContent='状态已从设备读取';
+ }catch(e){$('apply-state').textContent=e.message;toast(e.message);}
 }
 function setBusy(v){$('master').disabled=v;document.querySelectorAll('.switch input').forEach(x=>{x.disabled=v||x.dataset.unavailable==='1';});}
 async function toggle(key,on){if(busy)return;busy=true;setBusy(true);try{await command('toggle '+key+' '+(on?1:0));$('apply-state').textContent='设置已写入并完成回读';}catch(e){toast((labels[key]||key)+'：'+e.message);}await refresh();busy=false;setBusy(false);}
