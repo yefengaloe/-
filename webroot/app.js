@@ -19,10 +19,10 @@ function render(){
 }
 async function command(args){if(!moduleDir)throw new Error('无法读取模块目录');const r=await exec('/system/bin/sh '+moduleDir+'/tune_ctl.sh '+args);if(r.errno!==0)throw new Error((r.stderr||r.stdout||'执行失败').trim());return r.stdout.trim();}
 async function refresh(){
- try{const out=await command('status');let on=0,total=0;out.split('\n').forEach(line=>{const p=line.split('|');if(p[0]==='SUMMARY'){on=+p[1];total=+p[2];return;}if(p.length<5)return;const key=p[0],enabled=p[1],available=p[2],actual=p[3],sw=$('sw-'+key),meta=$('actual-'+key);if(sw){sw.checked=enabled==='1';sw.disabled=available!=='1';}if(meta)meta.textContent='当前：'+actual+(available==='1'?'':' · 节点不可用');});$('master').checked=on===total;$('master').indeterminate=on>0&&on<total;$('master-state').textContent=on+'/'+total+' 项已启用';$('apply-state').textContent='状态已从设备读取';}
+ try{const out=await command('status');let on=0,total=0;out.split('\n').forEach(line=>{const p=line.split('|');if(p[0]==='SUMMARY'){on=+p[1];total=+p[2];return;}if(p.length<5)return;const key=p[0],enabled=p[1],available=p[2],actual=p[3],sw=$('sw-'+key),meta=$('actual-'+key);if(sw){sw.checked=enabled==='1';sw.dataset.unavailable=available!=='1'?'1':'0';sw.disabled=busy||sw.dataset.unavailable==='1';}if(meta)meta.textContent='当前：'+actual+(available==='1'?'':' · 节点不可用');});$('master').checked=on===total;$('master').indeterminate=on>0&&on<total;$('master-state').textContent=on+'/'+total+' 项已启用';$('apply-state').textContent='状态已从设备读取';}
  catch(e){$('apply-state').textContent=e.message;toast(e.message);}
 }
-function setBusy(v){$('master').disabled=v;document.querySelectorAll('.switch input').forEach(x=>{x.disabled=v;});}
+function setBusy(v){$('master').disabled=v;document.querySelectorAll('.switch input').forEach(x=>{x.disabled=v||x.dataset.unavailable==='1';});}
 async function toggle(key,on){if(busy)return;busy=true;setBusy(true);try{await command('toggle '+key+' '+(on?1:0));$('apply-state').textContent='设置已写入并完成回读';}catch(e){toast((labels[key]||key)+'：'+e.message);}await refresh();busy=false;setBusy(false);}
 async function all(on){if(busy)return;busy=true;setBusy(true);try{await command('all '+(on?1:0));$('apply-state').textContent=on?'已请求启用全部项目':'已请求恢复全部原值';}catch(e){toast(e.message);}await refresh();busy=false;setBusy(false);}
 async function detect(){$('detect-output').textContent='正在读取当前渲染状态…';$('detect-panel').classList.add('open');try{$('detect-output').textContent=await command('detect');}catch(e){$('detect-output').textContent=e.message;}}
