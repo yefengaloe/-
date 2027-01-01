@@ -1,0 +1,21 @@
+===== RUN31 BEFORE TEST =====
+Fri Jan  1 10:55:05 CST 2027
+===== DEVICE =====
+23013RK75C
+mondrian
+OS3.0.8.0.VMNCNXM
+15
+===== BOOT ID =====
+16461eea-4662-4454-ba2d-54038988011c
+===== DRIVER HASH =====
+0a7fe2ec990816abd1cc162eecef1bc56693a32e5f61856b409b6e03af44ace2  /vendor/lib64/hw/vulkan.adreno.so
+===== SURFACEFLINGER PID =====
+10256
+===== LOADED VULKAN MAP =====
+7c538e1000-7c53d0b000 r--p 00000000 fe:3a 106038                         /vendor/lib64/hw/vulkan.adreno.so
+7c53d0b000-7c540f1000 r-xp 00429000 fe:3a 106038                         /vendor/lib64/hw/vulkan.adreno.so
+7c540f1000-7c54184000 r--p 0080e000 fe:3a 106038                         /vendor/lib64/hw/vulkan.adreno.so
+7c54184000-7c54188000 rw-p 008a0000 fe:3a 106038                         /vendor/lib64/hw/vulkan.adreno.so
+7c541a1000-7c541d2000 rw-p 008b0000 fe:3a 106038                         /vendor/lib64/hw/vulkan.adreno.so
+===== INSTALLED MODULE DRIVER FILES =====
+0a7fe2ec990816abd1cc162eecef1bc56693a32e5f61856b409b6e03af44ace2  /data/adb/modules/k60_vulkan/turnip/vulkan.adreno.so
