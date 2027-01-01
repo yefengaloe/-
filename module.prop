@@ -1,6 +1,6 @@
 id=k60_vulkan
-name=K60 Turnip + GPU 285-900 Balanced
-version=v6.3.26
-versionCode=43
+name=K60 Turnip + GPU 900 Balanced
+version=v6.3.27
+versionCode=44
 author=ChatGPT
-description=Turnip Vulkan; threaded Skia Vulkan RenderEngine; HWUI stays SkiaGL; Codec2 stock-driver compatibility; GPU 285-900MHz; CPU7 2995MHz; DDR/LLCC BWMON max OPP; swappiness 80.
+description=Turnip Vulkan; threaded Skia Vulkan RenderEngine; HWUI stays SkiaGL; Codec2 stock-driver compatibility; GPU max 900MHz; CPU7 2995MHz; DDR/LLCC BWMON max OPP; swappiness 80.
