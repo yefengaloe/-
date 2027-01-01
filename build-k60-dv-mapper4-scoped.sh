@@ -529,6 +529,14 @@ fs = fdl.read_text(encoding="utf-8")
 if "fdl6_layout_multiplanar_image" not in hs or "fdl6_layout_multiplanar_image" not in fs:
     raise SystemExit("Required upstream FDL multiplanar layout helper is absent")
 s = tu.read_text(encoding="utf-8")
+# The Mesa revision used for the d625-derived build predates the QTI DX
+# modifier token in its bundled drm_fourcc.h. Define the UAPI value locally.
+dx_define = """#ifndef DRM_FORMAT_MOD_QCOM_DX
+#define DRM_FORMAT_MOD_QCOM_DX 0x0500000000000002ULL
+#endif
+"""
+if "DRM_FORMAT_MOD_QCOM_DX" not in s:
+    s = dx_define + "\\n" + s
 if "K60_QCOM_P010_MULTIPLANAR_STITCH" in s:
     raise SystemExit("QCOM P010 multiplanar stitch patch already present")
 anchor = """      image->total_size = MAX2(image->total_size, layout->size);
