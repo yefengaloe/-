@@ -617,34 +617,21 @@ python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PYVKDIAG'
 import pathlib, re, sys
 p = pathlib.Path(sys.argv[1]); s = p.read_text(encoding="utf-8")
 helper_anchor = "struct u_gralloc *\nvk_android_get_ugralloc(void)\n{\n   static once_flag once = ONCE_FLAG_INIT;\n   call_once(&once, vk_android_init_ugralloc_once);\n   return _gralloc;\n}\n"
-helper = "struct u_gralloc *\nvk_android_get_ugralloc(void)\n{\n   static once_flag once = ONCE_FLAG_INIT;\n   call_once(&once, vk_android_init_ugralloc_once);\n   return _gralloc;\n}\n\n/*\n * K60: select the legacy Qualcomm Gralloc provider directly for Venus NV12\n * UBWC. Keep the process-wide AUTO provider unchanged for every other format.\n */\nstatic struct u_gralloc *_k60_qcom_ugralloc;\nstatic once_flag _k60_qcom_ugralloc_once = ONCE_FLAG_INIT;\n\nstatic void\nvk_android_init_k60_qcom_ugralloc_once(void)\n{\n   _k60_qcom_ugralloc = u_gralloc_create(U_GRALLOC_TYPE_QCOM);\n   mesa_logi(\"K60_QCOM_PROVIDER_CREATE result=%s\",\n             _k60_qcom_ugralloc ? \"OK\" : \"FAILED\");\n}\n\nstatic struct u_gralloc *\nvk_android_get_ugralloc_for_handle(struct u_gralloc_buffer_handle *hnd)\n{\n   if (hnd && hnd->hal_format == 0x7fa30c06) {\n      call_once(&_k60_qcom_ugralloc_once,\n                vk_android_init_k60_qcom_ugralloc_once);\n      mesa_logi(\"K60_QCOM_ROUTE_DISPATCH hal=0x%x provider=QCOM ptr=%p\",\n                hnd->hal_format, _k60_qcom_ugralloc);\n      return _k60_qcom_ugralloc;\n   }\n\n   return vk_android_get_ugralloc();\n}\n"
+helper = "struct u_gralloc *\nvk_android_get_ugralloc(void)\n{\n   static once_flag once = ONCE_FLAG_INIT;\n   call_once(&once, vk_android_init_ugralloc_once);\n   return _gralloc;\n}\n\n/* K60: exact-format provider selection for Qualcomm Venus NV12 UBWC. */\nstatic struct u_gralloc *_k60_qcom_ugralloc;\nstatic once_flag _k60_qcom_ugralloc_once = ONCE_FLAG_INIT;\n\nstatic void\nvk_android_init_k60_qcom_ugralloc_once(void)\n{\n   _k60_qcom_ugralloc = u_gralloc_create(U_GRALLOC_TYPE_QCOM);\n   mesa_logi(\"K60_QCOM_PROVIDER_CREATE result=%s ptr=%p\",\n             _k60_qcom_ugralloc ? \"OK\" : \"FAILED\", _k60_qcom_ugralloc);\n}\n\nstatic struct u_gralloc *\nvk_android_get_ugralloc_for_handle(struct u_gralloc_buffer_handle *hnd)\n{\n   mesa_logi(\"K60_QCOM_PROVIDER_HELPER_ENTER hal=0x%x\",\n             hnd ? hnd->hal_format : 0);\n   if (hnd && hnd->hal_format == 0x7fa30c06) {\n      call_once(&_k60_qcom_ugralloc_once,\n                vk_android_init_k60_qcom_ugralloc_once);\n      mesa_logi(\"K60_QCOM_ROUTE_DISPATCH hal=0x%x provider=QCOM ptr=%p\",\n                hnd->hal_format, _k60_qcom_ugralloc);\n      return _k60_qcom_ugralloc;\n   }\n\n   struct u_gralloc *fallback = vk_android_get_ugralloc();\n   mesa_logi(\"K60_QCOM_ROUTE_DISPATCH hal=0x%x provider=AUTO ptr=%p\",\n             hnd ? hnd->hal_format : 0, fallback);\n   return fallback;\n}\n"
 if s.count(helper_anchor) != 1:
     raise SystemExit("vk_android_get_ugralloc helper anchor mismatch")
 s = s.replace(helper_anchor, helper, 1)
-s = s.replace("struct u_gralloc *u_gralloc = vk_android_get_ugralloc();",
-              "struct u_gralloc *u_gralloc = vk_android_get_ugralloc_for_handle(in_hnd);", 1)
-basic_pattern = r"u_gralloc_get_buffer_basic_info\(\s*vk_android_get_ugralloc\(\s*\)\s*,\s*&gr_handle\s*,\s*&info\s*\)"
-basic_replacement = "u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc_for_handle(&gr_handle), &gr_handle, &info)"
-s, basic_count = re.subn(basic_pattern, basic_replacement, s, count=1)
-if basic_count != 1:
-    raise SystemExit(f"K60 AHB basic-info call anchor mismatch: {basic_count}")
+layout_anchor = "struct u_gralloc *u_gralloc = vk_android_get_ugralloc();"
+if s.count(layout_anchor) != 1:
+    raise SystemExit(f"explicit-layout provider anchor expected once, got {s.count(layout_anchor)}")
+s = s.replace(layout_anchor, "struct u_gralloc *u_gralloc = vk_android_get_ugralloc_for_handle(in_hnd);", 1)
 
-color_pattern = r"u_gralloc_get_buffer_color_info\(\s*vk_android_get_ugralloc\(\s*\)\s*,\s*&gr_handle\s*,\s*&color_info\s*\)"
-color_replacement = "u_gralloc_get_buffer_color_info(vk_android_get_ugralloc_for_handle(&gr_handle), &gr_handle, &color_info)"
-s, color_count = re.subn(color_pattern, color_replacement, s, count=1)
-if color_count != 1:
-    raise SystemExit(f"K60 AHB color-info call anchor mismatch: {color_count}")
-if "K60_QCOM_PROVIDER_CREATE" not in s or "vk_android_get_ugralloc_for_handle" not in s:
-    raise SystemExit("K60 direct QCOM provider routing patch failed validation")
-print("K60_DIRECT_QCOM_PROVIDER_ROUTING=PASS")
-
-# Apply the selector specifically inside get_ahb_buffer_format_properties2().
-# This is the AHardwareBuffer-properties query used by Codec2's NV12 conversion.
-ahb_name = "get_ahb_buffer_format_properties2("
-ahb_start = s.find(ahb_name)
-if ahb_start < 0:
-    raise SystemExit("FATAL: get_ahb_buffer_format_properties2 not found")
-ahb_open = s.find("{", ahb_start)
+definition = re.compile(r"(?ms)^static\s+VkResult\s+get_ahb_buffer_format_properties2\s*\([^;]*?\)\s*\{")
+definitions = list(definition.finditer(s))
+if len(definitions) != 1:
+    raise SystemExit(f"FATAL: expected exactly one AHB properties function definition, got {len(definitions)}")
+ahb_start = definitions[0].start()
+ahb_open = definitions[0].end() - 1
 depth = 0
 ahb_end = -1
 for pos in range(ahb_open, len(s)):
@@ -656,10 +643,10 @@ for pos in range(ahb_open, len(s)):
             ahb_end = pos + 1
             break
 if ahb_end < 0:
-    raise SystemExit("FATAL: AHB format-properties function body is unbalanced")
+    raise SystemExit("FATAL: AHB properties function body is unbalanced")
 ahb = s[ahb_start:ahb_end]
 
-handle_pat = re.compile(r"(struct u_gralloc_buffer_handle gr_handle\s*=\s*\{.*?\};)", re.S)
+handle_pat = re.compile(r"(struct u_gralloc_buffer_handle\s+gr_handle\s*=\s*\{.*?\};)", re.S)
 def add_selected_provider(match):
     return match.group(1) + """
 
@@ -677,33 +664,28 @@ ahb, handle_count = handle_pat.subn(add_selected_provider, ahb, count=1)
 if handle_count != 1:
     raise SystemExit(f"FATAL: AHB gr_handle declaration expected once, got {handle_count}")
 
-basic_call = re.compile(
-    r"u_gralloc_get_buffer_basic_info\(\s*[^,]+\s*,\s*&gr_handle\s*,\s*&info\s*\)")
-ahb, basic_route_count = basic_call.subn(
-    "u_gralloc_get_buffer_basic_info(selected_ugralloc, &gr_handle, &info)",
+basic_call = re.compile(r"u_gralloc_get_buffer_basic_info\(\s*vk_android_get_ugralloc\(\s*\)\s*,\s*&gr_handle\s*,\s*&info\s*\)")
+ahb, basic_count = basic_call.subn("u_gralloc_get_buffer_basic_info(selected_ugralloc, &gr_handle, &info)", ahb, count=1)
+if basic_count != 1:
+    raise SystemExit(f"FATAL: AHB basic-info call expected once in target function, got {basic_count}")
+basic_if = re.compile(r"if\s*\(\s*u_gralloc_get_buffer_basic_info\(selected_ugralloc,\s*&gr_handle,\s*&info\)\s*!=\s*0\s*\)")
+ahb, basic_if_count = basic_if.subn(
+    """int gralloc_ret = u_gralloc_get_buffer_basic_info(selected_ugralloc, &gr_handle, &info);
+   mesa_logi("K60_DV_AHB_BASIC ret=%d hal=0x%x stride=%d",
+             gralloc_ret, gr_handle.hal_format, gr_handle.pixel_stride);
+   if (gralloc_ret != 0)""",
     ahb, count=1)
-if basic_route_count != 1:
-    raise SystemExit(f"FATAL: scoped AHB basic-info call expected once, got {basic_route_count}")
+if basic_if_count != 1:
+    raise SystemExit(f"FATAL: AHB basic-info result block expected once, got {basic_if_count}")
 
-color_call = re.compile(
-    r"u_gralloc_get_buffer_color_info\(\s*[^,]+\s*,\s*&gr_handle\s*,\s*&color_info\s*\)")
-ahb, color_route_count = color_call.subn(
-    "u_gralloc_get_buffer_color_info(selected_ugralloc, &gr_handle, &color_info)",
-    ahb, count=1)
-if color_route_count != 1:
-    raise SystemExit(f"FATAL: scoped AHB color-info call expected once, got {color_route_count}")
-
-if "vk_android_get_ugralloc()" in ahb:
-    raise SystemExit("FATAL: AHB format-properties function still calls AUTO Gralloc")
-if "u_gralloc_get_buffer_basic_info(selected_ugralloc" not in ahb:
-    raise SystemExit("FATAL: AHB basic-info query lost selected-provider route")
-if "u_gralloc_get_buffer_color_info(selected_ugralloc" not in ahb:
-    raise SystemExit("FATAL: AHB color-info query lost selected-provider route")
-
+color_call = re.compile(r"u_gralloc_get_buffer_color_info\(\s*vk_android_get_ugralloc\(\s*\)\s*,\s*&gr_handle\s*,\s*&color_info\s*\)")
+ahb, color_count = color_call.subn("u_gralloc_get_buffer_color_info(selected_ugralloc, &gr_handle, &color_info)", ahb, count=1)
+if color_count != 1:
+    raise SystemExit(f"FATAL: AHB color-info call expected once in target function, got {color_count}")
 s = s[:ahb_start] + ahb + s[ahb_end:]
-print("K60_AHB_FUNCTION_SCOPED_QCOM_ROUTING=PASS")
-print("K60_AHB_BASIC_INFO_QCOM_ROUTE=PASS")
-print("K60_AHB_COLOR_INFO_QCOM_ROUTE=PASS")
+print("K60_AHB_DEFINITION_ANCHORED_PATCH=PASS")
+print("K60_AHB_BASIC_INFO_DIRECT_PROVIDER=PASS")
+print("K60_AHB_COLOR_INFO_DIRECT_PROVIDER=PASS")
 mandatory = [
 ("""   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0) {
       mesa_loge("u_gralloc_get_buffer_basic_info failed");
@@ -824,50 +806,6 @@ pairs = [
              desc.width, desc.height, desc.layers, desc.format, desc.stride,
              (unsigned long long)desc.usage);
    bool gpu_usage = desc.usage & (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |"""),
-("""   if (u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc_for_handle(&gr_handle),
-                                       &info) != 0) {
-      mesa_loge("Failed to get u_gralloc_buffer_basic_info");
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-   }
-
-   switch (info.drm_fourcc) {""",
-"""   struct u_gralloc *selected_ugralloc =
-      vk_android_get_ugralloc_for_handle(&gr_handle);
-   mesa_logi("K60_QCOM_ROUTE_DISPATCH hal=0x%x provider=%s ptr=%p",
-             gr_handle.hal_format,
-             gr_handle.hal_format == 0x7fa30c06 ? "QCOM" : "AUTO",
-             selected_ugralloc);
-   int gralloc_ret = u_gralloc_get_buffer_basic_info(selected_ugralloc,
-                                                      &gr_handle, &info);
-   mesa_logi("K60_DV_AHB_BASIC ret=%d hal=0x%x stride=%d",
-             gralloc_ret, gr_handle.hal_format, gr_handle.pixel_stride);
-   if (gralloc_ret != 0) {
-      mesa_loge("Failed to get u_gralloc_buffer_basic_info");
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-   }
-   mesa_logi("K60_DV_AHB_INFO fourcc=0x%x modifier=0x%llx planes=%d",
-             info.drm_fourcc, (unsigned long long)info.modifier, info.num_planes);
-
-   switch (info.drm_fourcc) {"""),
-("""   if (u_gralloc_get_buffer_color_info(vk_android_get_ugralloc_for_handle(&gr_handle),
-                                       &color_info) != 0) {
-      mesa_loge("Failed to get u_gralloc_buffer_color_info");
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-   }
-
-   switch (color_info.yuv_color_space) {""",
-"""   int color_ret = u_gralloc_get_buffer_color_info(vk_android_get_ugralloc_for_handle(&gr_handle),
-                                                   &gr_handle, &color_info);
-   mesa_logi("K60_DV_AHB_COLOR ret=%d", color_ret);
-   if (color_ret != 0) {
-      mesa_loge("Failed to get u_gralloc_buffer_color_info");
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
-   }
-   mesa_logi("K60_DV_AHB_COLOR_INFO cs=%d range=%d hs=%d vs=%d",
-             color_info.yuv_color_space, color_info.sample_range,
-             color_info.horizontal_siting, color_info.vertical_siting);
-
-   switch (color_info.yuv_color_space) {"""),
 ("""   p->formatFeatures |= VK_FORMAT_FEATURE_2_MIDPOINT_CHROMA_SAMPLES_BIT_KHR;
 
    return VK_SUCCESS;""",
@@ -897,14 +835,39 @@ for idx, (old, new) in enumerate(pairs, 3):
     s = s.replace(old, new)
     print(f"VK_ANDROID_DIAGNOSTIC_ANCHOR_{idx}_APPLIED={count}")
 
-if "K60_AHB_GRALLOC_ROUTE" not in ahb or "K60_QCOM_ROUTE_DISPATCH" not in s:
-    raise SystemExit("FATAL: final AHB QCOM runtime route marker missing")
-if "u_gralloc_get_buffer_basic_info(selected_ugralloc" not in ahb:
-    raise SystemExit("FATAL: final AHB basic-info path lost selected-provider routing")
-if "u_gralloc_get_buffer_color_info(selected_ugralloc" not in ahb:
-    raise SystemExit("FATAL: final AHB color-info path lost selected-provider routing")
-if "vk_android_get_ugralloc()" in ahb:
-    raise SystemExit("FATAL: final AHB function still contains AUTO provider calls")
+final_defs = list(definition.finditer(s))
+if len(final_defs) != 1:
+    raise SystemExit(f"FATAL: final source has {len(final_defs)} AHB properties definitions")
+final_start = final_defs[0].start()
+final_open = final_defs[0].end() - 1
+depth = 0
+final_end = -1
+for pos in range(final_open, len(s)):
+    if s[pos] == "{":
+        depth += 1
+    elif s[pos] == "}":
+        depth -= 1
+        if depth == 0:
+            final_end = pos + 1
+            break
+if final_end < 0:
+    raise SystemExit("FATAL: final AHB properties body is unbalanced")
+final_ahb = s[final_start:final_end]
+required_final = [
+    'K60_AHB_GRALLOC_ROUTE',
+    'K60_DV_AHB_BASIC',
+    'u_gralloc_get_buffer_basic_info(selected_ugralloc, &gr_handle, &info)',
+    'u_gralloc_get_buffer_color_info(selected_ugralloc, &gr_handle, &color_info)',
+]
+for item in required_final:
+    if item not in final_ahb:
+        raise SystemExit(f"FATAL: final AHB function missing required code: {item}")
+if 'u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc()' in final_ahb:
+    raise SystemExit("FATAL: final AHB basic-info call still uses AUTO provider")
+if 'u_gralloc_get_buffer_color_info(vk_android_get_ugralloc()' in final_ahb:
+    raise SystemExit("FATAL: final AHB color-info call still uses AUTO provider")
+if 'K60_QCOM_ROUTE_DISPATCH' not in s or 'K60_QCOM_PROVIDER_CREATE' not in s:
+    raise SystemExit("FATAL: QCOM provider selector helper is missing")
 print("K60_FINAL_AHB_QCOM_ROUTING=PASS")
 
 for marker in ["K60_DV_QCOM_P010_NORMALIZED", "K60_DV_EXPLICIT_REJECT", "k60_qcom_p010_ubwc", "K60_QCOM_NV12_NORMALIZED", "K60_QCOM_NV12_LAYOUT_INVALID"]:
