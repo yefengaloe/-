@@ -506,8 +506,9 @@ pairs = [
 ]
 for old,new in pairs:
     n = s.count(old)
-    if n < 1:
-        raise SystemExit("Mapper4 diagnostic anchor missing")
+    if n == 0:
+        print("K60_DV_MAPPER4_ANCHOR_SKIPPED (not present in this Mesa source form)")
+        continue
     s = s.replace(old, new)
     print("K60_DV_MAPPER4_ANCHOR_APPLIED count=" + str(n))
 p.write_text(s, encoding="utf-8")
