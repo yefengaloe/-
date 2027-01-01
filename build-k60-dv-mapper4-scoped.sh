@@ -828,9 +828,9 @@ for idx, (old, new) in enumerate(pairs, 3):
     s = s.replace(old, new)
     print(f"VK_ANDROID_DIAGNOSTIC_ANCHOR_{idx}_APPLIED={count}")
 
-if "int gralloc_ret = u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc_for_handle(&gr_handle)" not in s:
+if not re.search(r"u_gralloc_get_buffer_basic_info\\s*\\(\\s*vk_android_get_ugralloc_for_handle\\s*\\(\\s*&gr_handle\\s*\\)", s):
     raise SystemExit("FATAL: final AHB basic-info path lost direct QCOM routing")
-if "int color_ret = u_gralloc_get_buffer_color_info(vk_android_get_ugralloc_for_handle(&gr_handle)" not in s:
+if not re.search(r"u_gralloc_get_buffer_color_info\\s*\\(\\s*vk_android_get_ugralloc_for_handle\\s*\\(\\s*&gr_handle\\s*\\)", s):
     raise SystemExit("FATAL: final AHB color-info path lost direct QCOM routing")
 print("K60_FINAL_AHB_QCOM_ROUTING=PASS")
 
