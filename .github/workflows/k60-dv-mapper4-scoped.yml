@@ -1,4 +1,5 @@
 name: K60 scoped HAL 0x124 Mapper4 Dolby Vision build
+# Rebuild after QCOM DX modifier definition fix.
 
 on:
   push:
