@@ -420,144 +420,6 @@ git -C "$MESA" apply --check --verbose "$PATCH"
 git -C "$MESA" apply --whitespace=nowarn "$PATCH"
 git -C "$MESA" diff --check
 
-# Validate the exact source set from MR !45721. Do not assert symbols in unrelated files.
-python3 - "$MESA" <<'PY'
-import pathlib, subprocess, sys
-root = pathlib.Path(sys.argv[1])
-changed = set(subprocess.check_output(
-    ["git", "-C", str(root), "diff", "--name-only"], text=True
-).splitlines())
-required = {
-    "src/freedreno/ci/freedreno-a702-fails.txt",
-    "src/freedreno/vulkan/tu_clear_blit.cc",
-    "src/freedreno/fdl/freedreno_layout.h",
-    "src/freedreno/vulkan/tu_image.cc",
-    "src/freedreno/fdl/fd6_layout.c",
-    "src/freedreno/vulkan/tu_formats.cc",
-    "src/freedreno/fdl/fd6_format_table.c",
-    "src/freedreno/fdl/fd6_view.cc",
-}
-expected = required | {
-    "src/freedreno/common/freedreno_devices.py",
-    "src/util/u_gralloc/u_gralloc.c",
-    "src/util/u_gralloc/u_gralloc_imapper4_api.cpp",
-    "src/vulkan/runtime/vk_android.c",
-    "src/util/u_gralloc/u_gralloc_internal.c",
-    "src/util/u_gralloc/u_gralloc_qcom.c",
-}
-missing = sorted(expected - changed)
-unexpected = sorted(changed - expected)
-if missing or unexpected:
-    raise SystemExit(
-        "Mesa source diff validation failed; "
-        + "missing: " + (", ".join(missing) if missing else "[]")
-        + "; unexpected: " + (", ".join(unexpected) if unexpected else "[]")
-    )
-checks = {
-    "src/freedreno/fdl/fd6_format_table.c": ("P010_Y", "P010_UV"),
-    "src/freedreno/fdl/freedreno_layout.h": ("fdl_format_is_r8g8",),
-    "src/freedreno/vulkan/tu_image.cc": ("fdl_format_is_r8g8",),
-}
-for rel, tokens in checks.items():
-    data = (root / rel).read_text(encoding="utf-8")
-    for token in tokens:
-        if token not in data:
-            raise SystemExit(f"MR !45721 content validation failed: {rel}: {token}")
-print("Mesa source validation OK: 8 MR files + 5 scoped Gralloc/FD730 source files; P010 hardware/Vulkan markers present.")
-PY
-
-
-# 3.3. Handle Qualcomm's P010_UBWC metadata representation.
-# HIDL Mapper4 reports HAL 0x124 as DRM_FORMAT_NV12 + QCOM_COMPRESSED|DX.
-# QCOM_TIGHT is the distinct TP10 packing and must NOT be treated as P010.
-python3 - "$MESA/src/freedreno/vulkan/tu_image.cc" <<'PY'
-import pathlib, re, sys
-
-tu_image = pathlib.Path(sys.argv[1])
-s = tu_image.read_text(encoding="utf-8")
-if "DRM_FORMAT_MOD_QCOM_DX" not in s:
-    anchor = '#include "drm-uapi/drm_fourcc.h"\n'
-    if s.count(anchor) != 1:
-        raise SystemExit(f"{tu_image}: drm_fourcc include anchor mismatch")
-    s = s.replace(
-        anchor,
-        anchor + '#ifndef DRM_FORMAT_MOD_QCOM_DX\n#define DRM_FORMAT_MOD_QCOM_DX fourcc_mod_code(QCOM, 0x2)\n#endif\n',
-        1,
-    )
-
-# Accept the QCOM DX variant alongside ordinary UBWC for P010 AHB images.
-pattern = re.compile(
-    r'if\s*\(\s*mod_info->pDrmFormatModifiers\[i\]\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED'
-    r'(?:\s*&&\s*!compression_disabled)?\s*\)\s*'
-    r'modifier\s*=\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*;'
-)
-m = list(pattern.finditer(s))
-if len(m) != 1:
-    raise SystemExit(f"tu_image modifier-list selector: expected one match, got {len(m)}")
-has_compression_disabled = "compression_disabled" in s
-guard = " && !compression_disabled" if has_compression_disabled else ""
-replacement = """const uint64_t candidate_modifier = mod_info->pDrmFormatModifiers[i];
-            if ((candidate_modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||
-                 candidate_modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))""" + guard + """)
-               modifier = candidate_modifier;"""
-s = pattern.sub(replacement, s, count=1)
-
-explicit_pattern = re.compile(
-    r'assert\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_LINEAR\s*\|\|\s*'
-    r'modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*;'
-)
-m = list(explicit_pattern.finditer(s))
-if len(m) != 1:
-    raise SystemExit(f"tu_image explicit-modifier validator: expected one match, got {len(m)}")
-explicit_guard = """
-          if (modifier != DRM_FORMAT_MOD_LINEAR &&
-              modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED &&
-              modifier != (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))
-             return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);"""
-s = explicit_pattern.sub(explicit_guard, s, count=1)
-
-s = re.sub(
-    r'assert\s*\(\s*modifier\s*!=\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\|\|\s*!compression_disabled\s*\)\s*;',
-    'assert((modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED && modifier != '
-    '(DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) || !compression_disabled);',
-    s,
-    count=1,
-)
-force_ubwc_pat = re.compile(
-    r'if\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*'
-    r'\{\s*assert\s*\(\s*!force_linear_tile\s*\)\s*;\s*'
-    r'ubwc_enabled\s*=\s*true\s*;\s*force_ubwc\s*=\s*true\s*;\s*\}'
-)
-if len(list(force_ubwc_pat.finditer(s))) != 1:
-    raise SystemExit("tu_image force_ubwc block mismatch")
-s = force_ubwc_pat.sub(
-    'if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||\n'
-    '          modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) {\n'
-    '         assert(!force_linear_tile);\n'
-    '         ubwc_enabled = true;\n'
-    '         force_ubwc = true;\n'
-    '      }',
-    s,
-    count=1,
-)
-s = "\n".join(line.rstrip() for line in s.splitlines()) + "\n"
-tu_image.write_text(s, encoding="utf-8")
-print("TURNIP_P010_QCOM_DX_MODIFIER=PASS")
-PY
-grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
-grep -q 'case DRM_FORMAT_P010:' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream P010 AHB format resolver missing"
-grep -q 'VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream Vulkan P010 mapping missing"
-
-grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
-grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" || die "QCOM P010 legacy FD0 guard missing"
-
-
-grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
-grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 Gralloc mapping missing"
-echo "DV_MINIMAL_PATCH_VALIDATION=PASS"
-git -C "$MESA" diff --check
-
-
 # HAL 0x124-only diagnostics. This patch logs metadata results and Vulkan
 # layout/import stages without changing the import decisions.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PYM4DIAG'
@@ -762,6 +624,146 @@ for old,new in pairs:
 p.write_text(s, encoding="utf-8")
 print("K60_DV_VK_ANDROID_DIAGNOSTICS=PASS")
 PYVKDIAG
+
+# Validate the exact source set from MR !45721. Do not assert symbols in unrelated files.
+python3 - "$MESA" <<'PY'
+import pathlib, subprocess, sys
+root = pathlib.Path(sys.argv[1])
+changed = set(subprocess.check_output(
+    ["git", "-C", str(root), "diff", "--name-only"], text=True
+).splitlines())
+required = {
+    "src/freedreno/ci/freedreno-a702-fails.txt",
+    "src/freedreno/vulkan/tu_clear_blit.cc",
+    "src/freedreno/fdl/freedreno_layout.h",
+    "src/freedreno/vulkan/tu_image.cc",
+    "src/freedreno/fdl/fd6_layout.c",
+    "src/freedreno/vulkan/tu_formats.cc",
+    "src/freedreno/fdl/fd6_format_table.c",
+    "src/freedreno/fdl/fd6_view.cc",
+}
+expected = required | {
+    "src/freedreno/common/freedreno_devices.py",
+    "src/util/u_gralloc/u_gralloc.c",
+    "src/util/u_gralloc/u_gralloc_imapper4_api.cpp",
+    "src/vulkan/runtime/vk_android.c",
+    "src/util/u_gralloc/u_gralloc_internal.c",
+    "src/util/u_gralloc/u_gralloc_qcom.c",
+}
+missing = sorted(expected - changed)
+unexpected = sorted(changed - expected)
+if missing or unexpected:
+    raise SystemExit(
+        "Mesa source diff validation failed; "
+        + "missing: " + (", ".join(missing) if missing else "[]")
+        + "; unexpected: " + (", ".join(unexpected) if unexpected else "[]")
+    )
+checks = {
+    "src/freedreno/fdl/fd6_format_table.c": ("P010_Y", "P010_UV"),
+    "src/freedreno/fdl/freedreno_layout.h": ("fdl_format_is_r8g8",),
+    "src/freedreno/vulkan/tu_image.cc": ("fdl_format_is_r8g8",),
+}
+for rel, tokens in checks.items():
+    data = (root / rel).read_text(encoding="utf-8")
+    for token in tokens:
+        if token not in data:
+            raise SystemExit(f"MR !45721 content validation failed: {rel}: {token}")
+print("Mesa source validation OK: 8 MR files + 5 scoped Gralloc/FD730 source files; P010 hardware/Vulkan markers present.")
+PY
+
+
+# 3.3. Handle Qualcomm's P010_UBWC metadata representation.
+# HIDL Mapper4 reports HAL 0x124 as DRM_FORMAT_NV12 + QCOM_COMPRESSED|DX.
+# QCOM_TIGHT is the distinct TP10 packing and must NOT be treated as P010.
+python3 - "$MESA/src/freedreno/vulkan/tu_image.cc" <<'PY'
+import pathlib, re, sys
+
+tu_image = pathlib.Path(sys.argv[1])
+s = tu_image.read_text(encoding="utf-8")
+if "DRM_FORMAT_MOD_QCOM_DX" not in s:
+    anchor = '#include "drm-uapi/drm_fourcc.h"\n'
+    if s.count(anchor) != 1:
+        raise SystemExit(f"{tu_image}: drm_fourcc include anchor mismatch")
+    s = s.replace(
+        anchor,
+        anchor + '#ifndef DRM_FORMAT_MOD_QCOM_DX\n#define DRM_FORMAT_MOD_QCOM_DX fourcc_mod_code(QCOM, 0x2)\n#endif\n',
+        1,
+    )
+
+# Accept the QCOM DX variant alongside ordinary UBWC for P010 AHB images.
+pattern = re.compile(
+    r'if\s*\(\s*mod_info->pDrmFormatModifiers\[i\]\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED'
+    r'(?:\s*&&\s*!compression_disabled)?\s*\)\s*'
+    r'modifier\s*=\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*;'
+)
+m = list(pattern.finditer(s))
+if len(m) != 1:
+    raise SystemExit(f"tu_image modifier-list selector: expected one match, got {len(m)}")
+has_compression_disabled = "compression_disabled" in s
+guard = " && !compression_disabled" if has_compression_disabled else ""
+replacement = """const uint64_t candidate_modifier = mod_info->pDrmFormatModifiers[i];
+            if ((candidate_modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||
+                 candidate_modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))""" + guard + """)
+               modifier = candidate_modifier;"""
+s = pattern.sub(replacement, s, count=1)
+
+explicit_pattern = re.compile(
+    r'assert\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_LINEAR\s*\|\|\s*'
+    r'modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*;'
+)
+m = list(explicit_pattern.finditer(s))
+if len(m) != 1:
+    raise SystemExit(f"tu_image explicit-modifier validator: expected one match, got {len(m)}")
+explicit_guard = """
+          if (modifier != DRM_FORMAT_MOD_LINEAR &&
+              modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED &&
+              modifier != (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX))
+             return vk_error(device, VK_ERROR_FORMAT_NOT_SUPPORTED);"""
+s = explicit_pattern.sub(explicit_guard, s, count=1)
+
+s = re.sub(
+    r'assert\s*\(\s*modifier\s*!=\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\|\|\s*!compression_disabled\s*\)\s*;',
+    'assert((modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED && modifier != '
+    '(DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) || !compression_disabled);',
+    s,
+    count=1,
+)
+force_ubwc_pat = re.compile(
+    r'if\s*\(\s*modifier\s*==\s*DRM_FORMAT_MOD_QCOM_COMPRESSED\s*\)\s*'
+    r'\{\s*assert\s*\(\s*!force_linear_tile\s*\)\s*;\s*'
+    r'ubwc_enabled\s*=\s*true\s*;\s*force_ubwc\s*=\s*true\s*;\s*\}'
+)
+if len(list(force_ubwc_pat.finditer(s))) != 1:
+    raise SystemExit("tu_image force_ubwc block mismatch")
+s = force_ubwc_pat.sub(
+    'if (modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED ||\n'
+    '          modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)) {\n'
+    '         assert(!force_linear_tile);\n'
+    '         ubwc_enabled = true;\n'
+    '         force_ubwc = true;\n'
+    '      }',
+    s,
+    count=1,
+)
+s = "\n".join(line.rstrip() for line in s.splitlines()) + "\n"
+tu_image.write_text(s, encoding="utf-8")
+print("TURNIP_P010_QCOM_DX_MODIFIER=PASS")
+PY
+grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
+grep -q 'case DRM_FORMAT_P010:' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream P010 AHB format resolver missing"
+grep -q 'VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream Vulkan P010 mapping missing"
+
+grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 gralloc mapping missing"
+grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" || die "QCOM P010 legacy FD0 guard missing"
+
+
+grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
+grep -q 'drm_fourcc == DRM_FORMAT_P010' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "QCOM P010 Gralloc mapping missing"
+echo "DV_MINIMAL_PATCH_VALIDATION=PASS"
+git -C "$MESA" diff --check
+
+
+
 
 
 # Strict allowlist: no global Gralloc/provider-order or unrelated source edits.
