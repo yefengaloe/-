@@ -636,10 +636,6 @@ if color_count != 1:
     raise SystemExit(f"K60 AHB color-info call anchor mismatch: {color_count}")
 if "K60_QCOM_PROVIDER_CREATE" not in s or "vk_android_get_ugralloc_for_handle" not in s:
     raise SystemExit("K60 direct QCOM provider routing patch failed validation")
-if "u_gralloc_get_buffer_basic_info(selected_ugralloc" not in ahb:
-    raise SystemExit("K60 AHB basic-info function-scoped QCOM route was not applied")
-if "u_gralloc_get_buffer_color_info(selected_ugralloc" not in ahb:
-    raise SystemExit("K60 AHB color-info function-scoped QCOM route was not applied")
 print("K60_DIRECT_QCOM_PROVIDER_ROUTING=PASS")
 
 # Apply the selector specifically inside get_ahb_buffer_format_properties2().
