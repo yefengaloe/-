@@ -7,6 +7,10 @@ on:
     paths:
       - "build-k60-dv-mapper4-scoped.sh"
       - ".github/workflows/k60-dv-mapper4-scoped.yml"
+  pull_request:
+    paths:
+      - "build-k60-dv-mapper4-scoped.sh"
+      - ".github/workflows/k60-dv-mapper4-scoped.yml"
   workflow_dispatch:
 
 permissions:
