@@ -71,10 +71,27 @@ thermal_apply(){
 restore_key(){
  k=$1; f=$SNAP/$k
  if [ "$k" = thermal_cpu7 ]; then
-   [ -f "$SNAP/thermal_file" ] || return 0
-   T=$THERMAL.k60restore.$
-   cp -p "$SNAP/thermal_file" "$T" 2>/dev/null || return 1
-   mv -f "$T" "$THERMAL" || return 1
+   if [ -f "$SNAP/thermal_file" ]; then
+     T=$THERMAL.k60restore.tmp
+     cp -p "$SNAP/thermal_file" "$T" 2>/dev/null || return 1
+     mv -f "$T" "$THERMAL" || return 1
+   else
+     CUR=$(awk '/^\[NORMAL-SS-CPU7\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{print $2;exit}' "$THERMAL" 2>/dev/null)
+     [ "$CUR" = 2995200 ] || return 0
+     SRC=/data/vendor/thermal/decrypt.txt
+     [ -s "$SRC" ] || return 1
+     awk -v ref="$SRC" '
+       function hdr(s){return s~/^\[[^]]+\]$/}
+       FILENAME==ref {if(/^[[:space:]]*$/||/^[[:space:]]*[#;]/)next;if(hdr($0)){rs[++rn]=$0;rc=rn}else if(rc)rr[rc]++;else bad=1;next}
+       {if(/^[[:space:]]*$/||/^[[:space:]]*[#;]/)next;if(hdr($0)){cs[++cn]=$0;cc=cn}else if(cc)cr[cc]++;else bad=1}
+       END{if(bad||rn<3||cn!=rn)exit 1;for(i=1;i<=rn;i++)if(rs[i]!=cs[i]||cr[i]<rr[i])exit 1;exit 0}
+     ' "$SRC" "$THERMAL" || return 1
+     T=$THERMAL.k60restore.tmp
+     cp -p "$SRC" "$T" 2>/dev/null || return 1
+     chown root:system "$T" 2>/dev/null || { rm -f "$T"; return 1; }
+     chmod 0644 "$T" 2>/dev/null || { rm -f "$T"; return 1; }
+     mv -f "$T" "$THERMAL" || return 1
+   fi
    rm -f "$SNAP/thermal_file" "$SNAP/thermal_cpu7"
    return 0
  fi
@@ -85,7 +102,7 @@ restore_key(){
  rm -f "$f"
 }
 apply_key(){ k=$1; p=$(prop_for "$k"); val=$(target_for "$k"); [ -n "$val" ] || return 1; case "$k" in ddr_max|llcc_max) bw_target_valid "$k" || return 1;; esac; if [ "$k" = thermal_cpu7 ]; then thermal_apply; return $?; fi; save_snapshot "$k" || return 1; if [ -n "$p" ]; then write_prop "$k" "$val"; else write_node "$k" "$val"; fi; }
-run_toggle(){ k=$1; enabled=$2; case " $KEYS " in *" $k "*) ;; *) return 2;; esac; if [ "$enabled" = 1 ]; then set_enabled "$k" 1 || return 1; apply_key "$k"; rc=$?; if [ "$rc" -ne 0 ]; then restore_key "$k" >/dev/null 2>&1; set_enabled "$k" 0; return 1; fi; return 0; else restore_key "$k" || return 1; set_enabled "$k" 0; fi; }
+run_toggle(){ k=$1; enabled=$2; case " $KEYS " in *" $k "*) ;; *) return 2;; esac; if [ "$enabled" = 1 ]; then set_enabled "$k" 1 || return 1; apply_key "$k"; rc=$?; if [ "$rc" -ne 0 ]; then if restore_key "$k" >/dev/null 2>&1; then set_enabled "$k" 0; else set_enabled "$k" 1; fi; return 1; fi; return 0; else restore_key "$k" || return 1; set_enabled "$k" 0; fi; }
 with_lock(){
  n=0
  while ! mkdir "$LOCK" 2>/dev/null; do
