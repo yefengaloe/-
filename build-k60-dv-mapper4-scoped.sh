@@ -567,31 +567,36 @@ PYMULTIPLANAR
 python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PYVKDIAG'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1]); s = p.read_text(encoding="utf-8")
-pairs = [
-("""   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0)
+mandatory = [
+("""   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0) {
+      mesa_loge("u_gralloc_get_buffer_basic_info failed");
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }
 
-   if (info.num_planes > max_planes)
-      return VK_ERROR_INVALID_EXTERNAL_HANDLE;""",
+   if (info.num_planes > max_planes) {
+      mesa_loge("info.num_planes(%u) > max_planes(%u) unsupported",
+                info.num_planes, max_planes);
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }""",
 """   int gralloc_ret = u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info);
    mesa_logi("K60_DV_EXPLICIT_BASIC ret=%d hal=0x%x max_planes=%d",
              gralloc_ret, in_hnd->hal_format, max_planes);
    if (gralloc_ret != 0)
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
    mesa_logi("K60_DV_EXPLICIT_INFO fourcc=0x%x modifier=0x%llx planes=%d",
              info.drm_fourcc, (unsigned long long)info.modifier, info.num_planes);
 
    /*
-    * Qualcomm UBWC P010 exposes four hardware layout entries:
-    * Y data, UV data, Y metadata, UV metadata. Vulkan P010 has two
-    * logical image planes. Keep the data pitches, but report both
-    * Vulkan plane offsets as zero; Turnip/FDL reconstructs the
-    * contiguous UBWC layout from the modifier and per-plane pitches.
+    * HAL 0x124 on mondrian exposes Y, UV, Y-metadata and UV-metadata
+    * entries for one QCOM UBWC P010 allocation. These are not four
+    * Vulkan image planes. Convert only this exact layout to logical
+    * two-plane P010 before applying the generic max_planes check.
     */
    bool k60_qcom_p010_ubwc = false;
    if (in_hnd->hal_format == 0x124 &&
        info.drm_fourcc == DRM_FORMAT_P010 &&
-       info.modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
+       info.modifier == 0x0500000000000003ULL &&
        info.num_planes == 4) {
       if (info.fds[0] < 0 ||
           info.fds[1] != info.fds[0] ||
@@ -619,16 +624,25 @@ pairs = [
    }"""),
 ("""      if (info.offsets[i] == 0) {
          is_disjoint = true;
+         mesa_loge("disjoint planes (info.offsets[%zu] == 0) unsupported", i);
          break;
       }""",
 """      mesa_logi("K60_DV_EXPLICIT_PLANE i=%u fd=%d offset=%d stride=%d",
                 (unsigned)i, info.fds[i], info.offsets[i], info.strides[i]);
       if (info.offsets[i] == 0 && !k60_qcom_p010_ubwc) {
-         mesa_loge("K60_DV_EXPLICIT_DISJOINT_REJECT plane=%u fd=%d offset=0",
-                   (unsigned)i, info.fds[i]);
          is_disjoint = true;
+         mesa_loge("disjoint planes (info.offsets[%zu] == 0) unsupported", i);
          break;
-      }"""),
+      }""")
+]
+for idx, (old, new) in enumerate(mandatory, 1):
+    count = s.count(old)
+    if count != 1:
+        raise SystemExit(f"FATAL: vk_android mandatory anchor {idx} expected exactly 1 match, got {count}")
+    s = s.replace(old, new, 1)
+    print(f"VK_ANDROID_MANDATORY_PATCH_{idx}=PASS")
+
+pairs = [
 ("""   return vk_gralloc_to_drm_explicit_layout(&gr_handle, out,
                                             out_layouts, max_planes);""",
 """   VkResult result = vk_gralloc_to_drm_explicit_layout(&gr_handle, out,
@@ -701,13 +715,18 @@ pairs = [
          return result;
    }""")
 ]
-for idx,(old,new) in enumerate(pairs, 1):
-    n = s.count(old)
-    if n == 0:
-        print("K60_DV_VK_ANDROID_ANCHOR_SKIPPED index=" + str(idx))
+for idx, (old, new) in enumerate(pairs, 3):
+    count = s.count(old)
+    if count == 0:
+        print(f"VK_ANDROID_DIAGNOSTIC_ANCHOR_SKIPPED_{idx}")
         continue
     s = s.replace(old, new)
-    print("K60_DV_VK_ANDROID_ANCHOR_APPLIED index=" + str(idx) + " count=" + str(n))
+    print(f"VK_ANDROID_DIAGNOSTIC_ANCHOR_{idx}_APPLIED={count}")
+
+for marker in ["K60_DV_QCOM_P010_NORMALIZED", "K60_DV_EXPLICIT_REJECT", "k60_qcom_p010_ubwc"]:
+    if marker not in s:
+        raise SystemExit(f"FATAL: expected patch marker missing from build recipe: {marker}")
+print("VK_ANDROID_PATCH_RECIPE_VALIDATION=PASS")
 p.write_text(s, encoding="utf-8")
 print("K60_DV_VK_ANDROID_DIAGNOSTICS=PASS")
 PYVKDIAG
@@ -837,6 +856,9 @@ tu_image.write_text(s, encoding="utf-8")
 print("TURNIP_P010_QCOM_DX_MODIFIER=PASS")
 PY
 grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
+grep -q 'K60_DV_QCOM_P010_NORMALIZED' "$MESA/src/vulkan/runtime/vk_android.c" || die "HAL 0x124 P010 plane normalization patch missing"
+grep -q 'K60_DV_EXPLICIT_REJECT' "$MESA/src/vulkan/runtime/vk_android.c" || die "HAL 0x124 max-plane guard patch missing"
+grep -q 'k60_qcom_p010_ubwc' "$MESA/src/vulkan/runtime/vk_android.c" || die "HAL 0x124 zero-offset exception missing"
 grep -q 'case DRM_FORMAT_P010:' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream P010 AHB format resolver missing"
 grep -q 'VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream Vulkan P010 mapping missing"
 
