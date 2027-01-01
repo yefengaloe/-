@@ -623,10 +623,10 @@ if s.count(helper_anchor) != 1:
 s = s.replace(helper_anchor, helper, 1)
 s = s.replace("struct u_gralloc *u_gralloc = vk_android_get_ugralloc();",
               "struct u_gralloc *u_gralloc = vk_android_get_ugralloc_for_handle(in_hnd);", 1)
-s = s.replace("u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc(),\\n                                                       &gr_handle, &info)",
-              "u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc_for_handle(&gr_handle),\\n                                                       &gr_handle, &info)", 1)
-s = s.replace("u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(),\\n                                                   &gr_handle, &color_info)",
-              "u_gralloc_get_buffer_color_info(vk_android_get_ugralloc_for_handle(&gr_handle),\\n                                                   &gr_handle, &color_info)", 1)
+s = s.replace("u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc(),\n                                                       &gr_handle, &info)",
+              "u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc_for_handle(&gr_handle),\n                                                       &gr_handle, &info)", 1)
+s = s.replace("u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(),\n                                                   &gr_handle, &color_info)",
+              "u_gralloc_get_buffer_color_info(vk_android_get_ugralloc_for_handle(&gr_handle),\n                                                   &gr_handle, &color_info)", 1)
 if "K60_QCOM_PROVIDER_CREATE" not in s or "vk_android_get_ugralloc_for_handle" not in s:
     raise SystemExit("K60 direct QCOM provider routing patch failed validation")
 if "u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc_for_handle(&gr_handle)" not in s:
