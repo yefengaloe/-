@@ -1,5 +1,5 @@
 #!/system/bin/sh
-MODDIR=\${0%/*}
+MODDIR=${0%/*}
 # Finite boot-time retry only; no resident service or periodic monitoring.
 sleep 15
 TRY=0
