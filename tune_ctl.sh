@@ -1,5 +1,5 @@
 #!/system/bin/sh
-MODDIR=\${0%/*}
+MODDIR=${0%/*}
 STATE=/data/adb/k60_vulkan
 SNAP=$STATE/snapshots
 CFG=$STATE/config
@@ -32,18 +32,18 @@ write_prop(){ k=$1; val=$2; p=$(prop_for "$k"); rp -n "$p" "$val" >/dev/null 2>&
 thermal_apply(){
  [ -f "$THERMAL" ] && [ -r "$THERMAL" ] && [ -w "$(dirname "$THERMAL")" ] || return 1
  if [ ! -f "$SNAP/thermal_file" ]; then
-   CUR=$(awk '/^\\[NORMAL-SS-CPU7\\]/{f=1;next} /^\\[/{f=0} f&&$1=="target"{print $2;exit}' "$THERMAL")
+   CUR=$(awk '/^\[NORMAL-SS-CPU7\\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{print $2;exit}' "$THERMAL")
    BASE=$THERMAL
    if [ "$CUR" = 2995200 ]; then
      SRC=/data/vendor/thermal/decrypt.txt
      [ -s "$SRC" ] || return 1
      awk -v ref="$SRC" '
-       function hdr(s){return s~/^\\[[^]]+\\]$/}
+       function hdr(s){return s~/^\[[^]]+\\]$/}
        FILENAME==ref {if(/^[[:space:]]*$/||/^[[:space:]]*[#;]/)next;if(hdr($0)){rs[++rn]=$0;rc=rn}else if(rc)rr[rc]++;else bad=1;next}
        {if(/^[[:space:]]*$/||/^[[:space:]]*[#;]/)next;if(hdr($0)){cs[++cn]=$0;cc=cn}else if(cc)cr[cc]++;else bad=1}
        END{if(bad||rn<3||cn!=rn)exit 1;for(i=1;i<=rn;i++)if(rs[i]!=cs[i]||cr[i]<rr[i])exit 1;exit 0}
      ' "$SRC" "$THERMAL" || return 1
-     awk '/^\\[NORMAL-SS-CPU7\\]/{f=1;next} /^\\[/{f=0} f&&$1=="target"{ok=1;exit} END{exit !ok}' "$SRC" || return 1
+     awk '/^\[NORMAL-SS-CPU7\\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{ok=1;exit} END{exit !ok}' "$SRC" || return 1
      BASE=$SRC
    fi
    cp -p "$BASE" "$SNAP/thermal_file.tmp" 2>/dev/null || return 1
@@ -75,7 +75,7 @@ status(){
  if [ -n "$p" ]; then actual=$(rp "$p" 2>/dev/null); [ -n "$actual" ] || actual="(unset)"
  elif [ "$k" = thermal_cpu7 ]; then actual=$(awk '/^\[NORMAL-SS-CPU7\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{print $2;exit}' "$THERMAL" 2>/dev/null); [ -n "$actual" ] || actual=unavailable
  else actual=$(cat "$n" 2>/dev/null); [ -n "$actual" ] || actual=unavailable; fi
- available=1; if [ "$k" = thermal_cpu7 ]; then [ -f "$THERMAL" ] || available=0; curcpu=$(awk '/^\\[NORMAL-SS-CPU7\\]/{f=1;next} /^\\[/{f=0} f&&$1=="target"{print $2;exit}' "$THERMAL" 2>/dev/null); if [ "$curcpu" = 2995200 ] && [ ! -f "$SNAP/thermal_file" ] && [ ! -s /data/vendor/thermal/decrypt.txt ]; then available=0; fi; elif [ -n "$p" ]; then rp "$p" >/dev/null 2>&1 || [ "$actual" = "(unset)" ] || available=0; else [ -r "$n" ] && [ -w "$n" ] || available=0; fi
+ available=1; if [ "$k" = thermal_cpu7 ]; then [ -f "$THERMAL" ] || available=0; curcpu=$(awk '/^\[NORMAL-SS-CPU7\\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{print $2;exit}' "$THERMAL" 2>/dev/null); if [ "$curcpu" = 2995200 ] && [ ! -f "$SNAP/thermal_file" ] && [ ! -s /data/vendor/thermal/decrypt.txt ]; then available=0; fi; elif [ -n "$p" ]; then rp "$p" >/dev/null 2>&1 || [ "$actual" = "(unset)" ] || available=0; else [ -r "$n" ] && [ -w "$n" ] || available=0; fi
  printf '%s|%s|%s|%s|%s\n' "$k" "$e" "$available" "$actual" "$target"
  done
  printf 'SUMMARY|%s|%s\n' "$on" "$total"
@@ -84,7 +84,7 @@ detect(){
  echo "HWUI=$(getprop debug.hwui.renderer)"; echo "RENDERENGINE=$(getprop debug.renderengine.backend)"
  echo "SF_RENDERENGINE=$(dumpsys SurfaceFlinger 2>/dev/null | grep -i -m 3 -E 'renderengine|backend|vulkan|gles')"
  echo VULKAN_DRIVER_MAPS_BEGIN
- for f in /proc/[0-9]*/maps; do [ -r "$f" ] || continue; grep -q 'vulkan.adreno.so' "$f" 2>/dev/null || continue; pid=\${f#/proc/}; pid=\${pid%/maps}; name=$(tr '\\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null); line=$(grep -m 1 'vulkan.adreno.so' "$f" 2>/dev/null); case "$line" in *k60_vulkan/turnip*) drv=Turnip;; *) drv=vendor/stock-or-other;; esac; printf 'PID=%s PROCESS=%s DRIVER=%s MAP=%s\n' "$pid" "$name" "$drv" "$line"; done
+ for f in /proc/[0-9]*/maps; do [ -r "$f" ] || continue; grep -q 'vulkan.adreno.so' "$f" 2>/dev/null || continue; pid=${f#/proc/}; pid=${pid%/maps}; name=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null); line=$(grep -m 1 'vulkan.adreno.so' "$f" 2>/dev/null); case "$line" in *k60_vulkan/turnip*) drv=Turnip;; *) drv=vendor/stock-or-other;; esac; printf 'PID=%s PROCESS=%s DRIVER=%s MAP=%s\n' "$pid" "$name" "$drv" "$line"; done
  echo VULKAN_DRIVER_MAPS_END
 }
 case "$1" in init) with_lock do_init;; toggle) [ "$#" = 3 ] || exit 2; with_lock do_toggle "$2" "$3";; all) [ "$#" = 2 ] || exit 2; with_lock do_all "$2";; status) status;; detect) detect;; *) echo "Usage: $0 {init|toggle KEY 0|1|all 0|1|status|detect}"; exit 2;; esac
