@@ -340,13 +340,13 @@ k60_hybrid_get_buffer_basic_info(struct u_gralloc *base,
    int ret = selected->ops.get_buffer_basic_info(selected, hnd, out);
    if (hnd->hal_format == 0x7fa30c06) {
       if (ret == 0)
-         mesa_logi("K60_NV12_UBWC_QCOM_BASIC_OK fourcc=0x%x modifier=0x%llx planes=%d fd0=%d fd1=%d offset0=%d offset1=%d stride0=%d stride1=%d",
+         mesa_logi("K60_NV12_UBWC_MAPPER4_BASIC_OK fourcc=0x%x modifier=0x%llx planes=%d fd0=%d fd1=%d offset0=%d offset1=%d stride0=%d stride1=%d",
                    out->drm_fourcc, (unsigned long long)out->modifier,
                    out->num_planes, out->fds[0], out->num_planes > 1 ? out->fds[1] : -1,
                    out->offsets[0], out->num_planes > 1 ? out->offsets[1] : 0,
                    out->strides[0], out->num_planes > 1 ? out->strides[1] : 0);
       else
-         mesa_loge("K60_NV12_UBWC_QCOM_BASIC_FAILED ret=%d", ret);
+         mesa_loge("K60_NV12_UBWC_MAPPER4_BASIC_FAILED ret=%d", ret);
    }
    return ret;
 }
@@ -445,7 +445,7 @@ grep -q 'k60_get_mapper4' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "Lazy Ma
 grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x124 selector is absent"
 grep -q 'hnd->hal_format == 0x7fa30c06' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x7fa30c06 QCOM selector is absent"
 grep -q '{0x7fa30c06, YCbCr, 2, DRM_FORMAT_NV12}' "$MESA/src/util/u_gralloc/u_gralloc_internal.c" || die "HAL 0x7fa30c06 NV12 YUV mapping is absent"
-grep -q 'K60_NV12_UBWC_MAPPER4_BASIC_OK' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "NV12 UBWC QCOM diagnostics are absent"
+grep -q 'K60_NV12_UBWC_MAPPER4_BASIC_OK' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "NV12 UBWC Mapper4 diagnostics are absent"
 grep -q 'K60_QCOM_CREATE_FAIL stage=module_identity' "$MESA/src/util/u_gralloc/u_gralloc_qcom.c" || die "QCOM create-stage diagnostics are absent"
 if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c"; then
     die "Global Mapper4 AUTO fallback remains enabled"
