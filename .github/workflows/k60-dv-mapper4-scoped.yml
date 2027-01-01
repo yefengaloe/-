@@ -1,9 +1,13 @@
-name: K60 scoped HAL 0x124 Mapper4 Dolby Vision build
+name: K60 minimal HAL 0x124 Dolby Vision build
 # Rebuild after QCOM DX modifier definition fix.
 
 on:
   push:
     branches: [main]
+    paths:
+      - "build-k60-dv-mapper4-scoped.sh"
+      - ".github/workflows/k60-dv-mapper4-scoped.yml"
+  pull_request:
     paths:
       - "build-k60-dv-mapper4-scoped.sh"
       - ".github/workflows/k60-dv-mapper4-scoped.yml"
@@ -14,29 +18,12 @@ permissions:
 
 jobs:
   build-scoped-mapper4:
-    name: Mesa 27 / Android 15 / HAL 0x124-only Mapper4
+    name: Mesa 27 / Android 15 / minimal HAL 0x124 Dolby Vision
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
       - name: Checkout scoped build recipe
         uses: actions/checkout@v4
-
-      - name: Guard NV12 raw-plane diagnostic format
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          p = Path("build-k60-dv-mapper4-scoped.sh")
-          s = p.read_text()
-          old = 'sample_bits=%u components=%zu",\n                   i, (long long)layouts[i].offsetInBytes,\n                   (long long)layouts[i].strideInBytes,\n                   (long long)layouts[i].widthInSamples,\n                   (long long)layouts[i].heightInSamples,\n                   layouts[i].sampleIncrementInBits,'
-          new = 'sample_bits=%lld components=%zu",\n                   i, (long long)layouts[i].offsetInBytes,\n                   (long long)layouts[i].strideInBytes,\n                   (long long)layouts[i].widthInSamples,\n                   (long long)layouts[i].heightInSamples,\n                   (long long)layouts[i].sampleIncrementInBits,'
-          if s.count(old) != 1:
-              raise SystemExit(f"NV12 raw-plane format anchor mismatch: {s.count(old)}")
-          s = s.replace(old, new, 1)
-          if new not in s or old in s:
-              raise SystemExit("NV12 raw-plane format guard verification failed")
-          p.write_text(s)
-          print("NV12_RAW_PLANE_FORMAT_GUARD=PASS")
-          PY
 
       - name: Install host build dependencies
         run: |
@@ -54,10 +41,10 @@ jobs:
       - name: Upload isolated test artifact
         uses: actions/upload-artifact@v4
         with:
-          name: K60-DV-Scoped-HAL0124-Mapper4
+          name: K60-DV-Minimal-HAL0124
           path: |
-            out-dv-mapper4-scoped/vulkan.adreno.so
-            out-dv-mapper4-scoped/K60_Turnip_P010_Mesa27.0_8e3d04e.zip
-            out-dv-mapper4-scoped/build-info.txt
+            out-dv-minimal/vulkan.adreno.so
+            out-dv-minimal/K60_Turnip_P010_Mesa27.0_8e3d04e.zip
+            out-dv-minimal/build-info.txt
           if-no-files-found: error
           retention-days: 14
