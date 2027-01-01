@@ -516,6 +516,45 @@ p.write_text(s, encoding="utf-8")
 print("K60_DV_MAPPER4_DIAGNOSTICS=PASS")
 PYM4DIAG
 
+# HAL 0x124 QCOM UBWC P010 is four hardware layout entries but only
+# two Vulkan image planes. Normalize at the Vulkan explicit-layout boundary,
+# then stitch the two logical planes using FDL's UBWC layout helper.
+python3 - "$MESA/src/freedreno/vulkan/tu_image.cc" "$MESA/src/freedreno/fdl/freedreno_layout.h" "$MESA/src/freedreno/fdl/fd6_layout.c" <<'PYMULTIPLANAR'
+import pathlib, sys
+tu = pathlib.Path(sys.argv[1])
+header = pathlib.Path(sys.argv[2])
+fdl = pathlib.Path(sys.argv[3])
+hs = header.read_text(encoding="utf-8")
+fs = fdl.read_text(encoding="utf-8")
+if "fdl6_layout_multiplanar_image" not in hs or "fdl6_layout_multiplanar_image" not in fs:
+    raise SystemExit("Required upstream FDL multiplanar layout helper is absent")
+s = tu.read_text(encoding="utf-8")
+if "K60_QCOM_P010_MULTIPLANAR_STITCH" in s:
+    raise SystemExit("QCOM P010 multiplanar stitch patch already present")
+anchor = """      image->total_size = MAX2(image->total_size, layout->size);
+   }
+"""
+replacement = anchor + """
+   /*
+    * QCOM UBWC stores the Y and UV planes in one contiguous allocation.
+    * Each Vulkan plane layout arrives with offset 0; stitch the independently
+    * computed FDL layouts so the UV metadata and pixel data follow the Y data.
+    */
+   if (plane_layouts &&
+       modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED &&
+       tu6_plane_count(image->vk.format) == 2) {
+      image->total_size = fdl6_layout_multiplanar_image(
+         &image->layout[0], &image->layout[1], image->vk.mip_levels);
+   }
+   /* K60_QCOM_P010_MULTIPLANAR_STITCH */
+"""
+if s.count(anchor) != 1:
+    raise SystemExit(f"Turnip layout loop anchor mismatch: {s.count(anchor)}")
+s = s.replace(anchor, replacement, 1)
+tu.write_text(s, encoding="utf-8")
+print("K60_QCOM_P010_MULTIPLANAR_STITCH=PASS")
+PYMULTIPLANAR
+
 python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PYVKDIAG'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1]); s = p.read_text(encoding="utf-8")
@@ -532,6 +571,38 @@ pairs = [
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;
    mesa_logi("K60_DV_EXPLICIT_INFO fourcc=0x%x modifier=0x%llx planes=%d",
              info.drm_fourcc, (unsigned long long)info.modifier, info.num_planes);
+
+   /*
+    * Qualcomm UBWC P010 exposes four hardware layout entries:
+    * Y data, UV data, Y metadata, UV metadata. Vulkan P010 has two
+    * logical image planes. Keep the data pitches, but report both
+    * Vulkan plane offsets as zero; Turnip/FDL reconstructs the
+    * contiguous UBWC layout from the modifier and per-plane pitches.
+    */
+   bool k60_qcom_p010_ubwc = false;
+   if (in_hnd->hal_format == 0x124 &&
+       info.drm_fourcc == DRM_FORMAT_P010 &&
+       info.modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED &&
+       info.num_planes == 4) {
+      if (info.fds[0] < 0 ||
+          info.fds[1] != info.fds[0] ||
+          info.fds[2] != info.fds[0] ||
+          info.fds[3] != info.fds[0] ||
+          info.strides[0] <= 0 ||
+          info.strides[1] <= 0 ||
+          info.strides[0] != info.strides[1]) {
+         mesa_loge("K60_DV_QCOM_P010_LAYOUT_INVALID");
+         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+      }
+
+      info.num_planes = 2;
+      info.offsets[0] = 0;
+      info.offsets[1] = 0;
+      k60_qcom_p010_ubwc = true;
+      mesa_logi("K60_DV_QCOM_P010_NORMALIZED planes=2 fd=%d pitch=%d offsets=0,0",
+                info.fds[0], info.strides[0]);
+   }
+
    if (info.num_planes > max_planes) {
       mesa_loge("K60_DV_EXPLICIT_REJECT too_many_planes=%d max=%d",
                 info.num_planes, max_planes);
@@ -543,7 +614,7 @@ pairs = [
       }""",
 """      mesa_logi("K60_DV_EXPLICIT_PLANE i=%u fd=%d offset=%d stride=%d",
                 (unsigned)i, info.fds[i], info.offsets[i], info.strides[i]);
-      if (info.offsets[i] == 0) {
+      if (info.offsets[i] == 0 && !k60_qcom_p010_ubwc) {
          mesa_loge("K60_DV_EXPLICIT_DISJOINT_REJECT plane=%u fd=%d offset=0",
                    (unsigned)i, info.fds[i]);
          is_disjoint = true;
@@ -1143,9 +1214,9 @@ FD730 Gen1 quirk: has_scalar_predicates=False; has_early_preamble=False (source-
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled.
-Scoped routing: only HAL 0x124 selects Mapper4; all other HAL formats select Mesa's upstream fallback provider. No AHB FDL layout remap or Vulkan image import changes are applied.
+Scoped routing: only HAL 0x124 selects Mapper4; all other HAL formats select Mesa's upstream fallback provider. HAL 0x124 QCOM UBWC P010 is normalized from four hardware layout entries to two logical Vulkan planes with zero plane offsets, then Turnip stitches the Y/UV FDL layouts using the QCOM UBWC allocation rules.
 
-HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four DRM modifier planes are explicitly assigned to native_handle FD0, while FD1 remains the private Qualcomm metadata sidecar. The generic offset==0 FD-switch heuristic remains unchanged for every other HAL format. No FDL offset rewrite or Vulkan image import change is applied. The legacy QCOM fallback also retains its two-logical-plane FD0 guard.
+HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four hardware layout entries must all reference native_handle FD0; FD1 remains the private Qualcomm metadata sidecar. The Vulkan explicit-layout boundary retains the first two data pitches, reports two logical planes with offsets 0,0, and bypasses the generic disjoint-plane heuristic only for this exact HAL/FourCC/modifier case. Turnip then uses fdl6_layout_multiplanar_image() to calculate the UV metadata/data offsets. All other formats and modifiers retain upstream handling. The legacy QCOM fallback also retains its two-logical-plane FD0 guard.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
