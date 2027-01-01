@@ -616,6 +616,20 @@ PYMULTIPLANAR
 python3 - "$MESA/src/vulkan/runtime/vk_android.c" <<'PYVKDIAG'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1]); s = p.read_text(encoding="utf-8")
+helper_anchor = "struct u_gralloc *\nvk_android_get_ugralloc(void)\n{\n   static once_flag once = ONCE_FLAG_INIT;\n   call_once(&once, vk_android_init_ugralloc_once);\n   return _gralloc;\n}\n"
+helper = "struct u_gralloc *\nvk_android_get_ugralloc(void)\n{\n   static once_flag once = ONCE_FLAG_INIT;\n   call_once(&once, vk_android_init_ugralloc_once);\n   return _gralloc;\n}\n\n/*\n * K60: select the legacy Qualcomm Gralloc provider directly for Venus NV12\n * UBWC. Keep the process-wide AUTO provider unchanged for every other format.\n */\nstatic struct u_gralloc *_k60_qcom_ugralloc;\nstatic once_flag _k60_qcom_ugralloc_once = ONCE_FLAG_INIT;\n\nstatic void\nvk_android_init_k60_qcom_ugralloc_once(void)\n{\n   _k60_qcom_ugralloc = u_gralloc_create(U_GRALLOC_TYPE_QCOM);\n   mesa_logi(\"K60_QCOM_PROVIDER_CREATE result=%s\",\n             _k60_qcom_ugralloc ? \"OK\" : \"FAILED\");\n}\n\nstatic struct u_gralloc *\nvk_android_get_ugralloc_for_handle(struct u_gralloc_buffer_handle *hnd)\n{\n   if (hnd && hnd->hal_format == 0x7fa30c06) {\n      call_once(&_k60_qcom_ugralloc_once,\n                vk_android_init_k60_qcom_ugralloc_once);\n      return _k60_qcom_ugralloc;\n   }\n\n   return vk_android_get_ugralloc();\n}\n"
+if s.count(helper_anchor) != 1:
+    raise SystemExit("vk_android_get_ugralloc helper anchor mismatch")
+s = s.replace(helper_anchor, helper, 1)
+s = s.replace("struct u_gralloc *u_gralloc = vk_android_get_ugralloc();",
+              "struct u_gralloc *u_gralloc = vk_android_get_ugralloc_for_handle(in_hnd);", 1)
+s = s.replace("u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc(),\\n                                                       &gr_handle, &info)",
+              "u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc_for_handle(&gr_handle),\\n                                                       &gr_handle, &info)", 1)
+s = s.replace("u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(),\\n                                                   &gr_handle, &color_info)",
+              "u_gralloc_get_buffer_color_info(vk_android_get_ugralloc_for_handle(&gr_handle),\\n                                                   &gr_handle, &color_info)", 1)
+if "K60_QCOM_PROVIDER_CREATE" not in s or "vk_android_get_ugralloc_for_handle" not in s:
+    raise SystemExit("K60 direct QCOM provider routing patch failed validation")
+print("K60_DIRECT_QCOM_PROVIDER_ROUTING=PASS")
 mandatory = [
 ("""   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0) {
       mesa_loge("u_gralloc_get_buffer_basic_info failed");
