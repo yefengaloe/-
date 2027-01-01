@@ -663,24 +663,26 @@ if ahb_end < 0:
     raise SystemExit("FATAL: AHB format-properties function body is unbalanced")
 ahb = s[ahb_start:ahb_end]
 
-handle_pat = re.compile(r"(struct u_gralloc_buffer_handle gr_handle\\s*=\\s*\\{.*?\\};)", re.S)
-ahb, handle_count = handle_pat.subn(
-    r'\\1\\n\\n   struct u_gralloc *selected_ugralloc =\\n'
-    r'      vk_android_get_ugralloc_for_handle(&gr_handle);\\n'
-    r'   mesa_logi("K60_AHB_GRALLOC_ROUTE hal=0x%x provider=%s ptr=%p",\\n'
-    r'             gr_handle.hal_format,\\n'
-    r'             gr_handle.hal_format == 0x7fa30c06 ? "QCOM" : "AUTO",\\n'
-    r'             selected_ugralloc);\\n'
-    r'   if (!selected_ugralloc) {\\n'
-    r'      mesa_loge("K60_AHB_GRALLOC_PROVIDER_NULL hal=0x%x", gr_handle.hal_format);\\n'
-    r'      return VK_ERROR_INVALID_EXTERNAL_HANDLE;\\n'
-    r'   }',
-    ahb, count=1)
+handle_pat = re.compile(r"(struct u_gralloc_buffer_handle gr_handle\s*=\s*\{.*?\};)", re.S)
+def add_selected_provider(match):
+    return match.group(1) + """
+   
+   struct u_gralloc *selected_ugralloc =
+      vk_android_get_ugralloc_for_handle(&gr_handle);
+   mesa_logi("K60_AHB_GRALLOC_ROUTE hal=0x%x provider=%s ptr=%p",
+             gr_handle.hal_format,
+             gr_handle.hal_format == 0x7fa30c06 ? "QCOM" : "AUTO",
+             selected_ugralloc);
+   if (!selected_ugralloc) {
+      mesa_loge("K60_AHB_GRALLOC_PROVIDER_NULL hal=0x%x", gr_handle.hal_format);
+      return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+   }"""
+ahb, handle_count = handle_pat.subn(add_selected_provider, ahb, count=1)
 if handle_count != 1:
     raise SystemExit(f"FATAL: AHB gr_handle declaration expected once, got {handle_count}")
 
 basic_call = re.compile(
-    r"u_gralloc_get_buffer_basic_info\\(\\s*[^,]+\\s*,\\s*&gr_handle\\s*,\\s*&info\\s*\\)")
+    r"u_gralloc_get_buffer_basic_info\(\s*[^,]+\s*,\s*&gr_handle\s*,\s*&info\s*\)")
 ahb, basic_route_count = basic_call.subn(
     "u_gralloc_get_buffer_basic_info(selected_ugralloc, &gr_handle, &info)",
     ahb, count=1)
@@ -688,7 +690,7 @@ if basic_route_count != 1:
     raise SystemExit(f"FATAL: scoped AHB basic-info call expected once, got {basic_route_count}")
 
 color_call = re.compile(
-    r"u_gralloc_get_buffer_color_info\\(\\s*[^,]+\\s*,\\s*&gr_handle\\s*,\\s*&color_info\\s*\\)")
+    r"u_gralloc_get_buffer_color_info\(\s*[^,]+\s*,\s*&gr_handle\s*,\s*&color_info\s*\)")
 ahb, color_route_count = color_call.subn(
     "u_gralloc_get_buffer_color_info(selected_ugralloc, &gr_handle, &color_info)",
     ahb, count=1)
@@ -706,7 +708,6 @@ s = s[:ahb_start] + ahb + s[ahb_end:]
 print("K60_AHB_FUNCTION_SCOPED_QCOM_ROUTING=PASS")
 print("K60_AHB_BASIC_INFO_QCOM_ROUTE=PASS")
 print("K60_AHB_COLOR_INFO_QCOM_ROUTE=PASS")
-
 mandatory = [
 ("""   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0) {
       mesa_loge("u_gralloc_get_buffer_basic_info failed");
