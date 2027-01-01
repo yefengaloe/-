@@ -41,54 +41,76 @@ bw_target_valid(){
  AV=$(cat "$B/available_frequencies" 2>/dev/null)
  case " $AV " in *" $V "*) return 0;; *) return 1;; esac
 }
+thermal_source_valid(){
+ SRC=/data/vendor/thermal/decrypt.txt
+ [ -s "$SRC" ] || return 1
+ awk '
+   function hdr(s){return s~/^\[[^]]+\]$/}
+   /^[[:space:]]*$/||/^[[:space:]]*[#;]/ {next}
+   {if(hdr($0)){if(seen[$0]++)bad=1;sections++;cur=$0;rows[cur]=0;in_cpu7=($0=="[NORMAL-SS-CPU7]")}
+    else if(cur=="")bad=1;else{rows[cur]++;if(in_cpu7&&$1=="target")target=1}}
+   END{if(bad||sections<3||!target)exit 1;for(x in rows)if(rows[x]<1)exit 1}
+ ' "$SRC"
+}
 thermal_apply(){
+ SRC=/data/vendor/thermal/decrypt.txt
+ if [ ! -s "$THERMAL" ]; then
+   thermal_source_valid || return 1
+   mkdir -p "$(dirname "$THERMAL")" 2>/dev/null || return 1
+   T=$THERMAL.k60create.tmp
+   cp -p "$SRC" "$T" 2>/dev/null || return 1
+   chown root:system "$T" 2>/dev/null || { rm -f "$T"; return 1; }
+   chmod 0644 "$T" 2>/dev/null || { rm -f "$T"; return 1; }
+   mv -f "$T" "$THERMAL" || return 1
+   : > "$SNAP/thermal_absent"
+ fi
  [ -f "$THERMAL" ] && [ -r "$THERMAL" ] && [ -w "$(dirname "$THERMAL")" ] || return 1
- if [ ! -f "$SNAP/thermal_file" ]; then
+ if [ ! -f "$SNAP/thermal_file" ] && [ ! -f "$SNAP/thermal_absent" ]; then
    CUR=$(awk '/^\[NORMAL-SS-CPU7\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{print $2;exit}' "$THERMAL")
    BASE=$THERMAL
    if [ "$CUR" = 2995200 ]; then
-     SRC=/data/vendor/thermal/decrypt.txt
-     [ -s "$SRC" ] || return 1
+     thermal_source_valid || return 1
      awk -v ref="$SRC" '
        function hdr(s){return s~/^\[[^]]+\]$/}
        FILENAME==ref {if(/^[[:space:]]*$/||/^[[:space:]]*[#;]/)next;if(hdr($0)){rs[++rn]=$0;rc=rn}else if(rc)rr[rc]++;else bad=1;next}
        {if(/^[[:space:]]*$/||/^[[:space:]]*[#;]/)next;if(hdr($0)){cs[++cn]=$0;cc=cn}else if(cc)cr[cc]++;else bad=1}
        END{if(bad||rn<3||cn!=rn)exit 1;for(i=1;i<=rn;i++)if(rs[i]!=cs[i]||cr[i]<rr[i])exit 1;exit 0}
      ' "$SRC" "$THERMAL" || return 1
-     awk '/^\[NORMAL-SS-CPU7\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{ok=1;exit} END{exit !ok}' "$SRC" || return 1
      BASE=$SRC
    fi
    cp -p "$BASE" "$SNAP/thermal_file.tmp" 2>/dev/null || return 1
    mv -f "$SNAP/thermal_file.tmp" "$SNAP/thermal_file" || return 1
-   : > "$SNAP/thermal_cpu7"
  fi
  T=$THERMAL.k60tmp.$$
- awk '/^\[/{in_cpu7=($0=="[NORMAL-SS-CPU7]")} in_cpu7&&$1=="target"&&!done{line=$0;indent=line;sub(/[^[:space:]].*$/,"",indent);body=substr(line,length(indent)+1);if(sub(/^target[[:space:]]+[0-9]+/,"target\t2995200",body)){$0=indent body;done=1}} {print} END{if(!done)exit 2}' "$THERMAL" > "$T" 2>/dev/null || { rm -f "$T"; return 1; }
- awk 'function hdr(s){return s~/^\[[^]]+\]$/} /^[[:space:]]*$/||/^[[:space:]]*[#;]/{next} {if(hdr($0)){if(seen[$0]++)bad=1;sections++;cur=$0;rows[cur]=0}else if(cur=="")bad=1;else rows[cur]++} END{if(bad||sections<3||!rows["[NORMAL-SS-CPU7]"])exit 1;for(s in rows)if(rows[s]<1)exit 1}' "$T" || { rm -f "$T"; return 1; }
- chown root:system "$T" 2>/dev/null || { rm -f "$T"; return 1; }; chmod 0644 "$T" 2>/dev/null || { rm -f "$T"; return 1; }; mv -f "$T" "$THERMAL" || return 1
+ awk '/^\[/{in_cpu7=($0=="[NORMAL-SS-CPU7]")} in_cpu7&&$1=="target"&&!done{line=$0;indent=line;sub(/[^[:space:]].*$/, "", indent);body=substr(line,length(indent)+1);if(sub(/^target[[:space:]]+[0-9]+/, "target\t2995200", body)){$0=indent body;done=1}} {print} END{if(!done)exit 2}' "$THERMAL" > "$T" 2>/dev/null || { rm -f "$T"; return 1; }
+ awk 'function hdr(s){return s~/^\[[^]]+\]$/} /^[[:space:]]*$/||/^[[:space:]]*[#;]/{next} {if(hdr($0)){if(seen[$0]++)bad=1;sections++;cur=$0;rows[cur]=0}else if(cur=="")bad=1;else rows[cur]++} END{if(bad||sections<3||!rows["[NORMAL-SS-CPU7]"])exit 1;for(x in rows)if(rows[x]<1)exit 1}' "$T" || { rm -f "$T"; return 1; }
+ chown root:system "$T" 2>/dev/null || { rm -f "$T"; return 1; }
+ chmod 0644 "$T" 2>/dev/null || { rm -f "$T"; return 1; }
+ mv -f "$T" "$THERMAL" || return 1
  awk '/^\[NORMAL-SS-CPU7\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{if($2=="2995200")ok=1;exit} END{exit !ok}' "$THERMAL"
 }
 restore_key(){
  k=$1; f=$SNAP/$k
  if [ "$k" = thermal_cpu7 ]; then
-   if [ -f "$SNAP/thermal_file" ]; then
+   if [ -f "$SNAP/thermal_absent" ]; then
+     rm -f "$THERMAL" "$SNAP/thermal_absent" "$SNAP/thermal_file" "$SNAP/thermal_cpu7"
+     return 0
+   elif [ -f "$SNAP/thermal_file" ]; then
      T=$THERMAL.k60restore.tmp
      cp -p "$SNAP/thermal_file" "$T" 2>/dev/null || return 1
      mv -f "$T" "$THERMAL" || return 1
    else
      CUR=$(awk '/^\[NORMAL-SS-CPU7\]/{f=1;next} /^\[/{f=0} f&&$1=="target"{print $2;exit}' "$THERMAL" 2>/dev/null)
      [ "$CUR" = 2995200 ] || return 0
-     SRC=/data/vendor/thermal/decrypt.txt
-     [ -s "$SRC" ] || return 1
-     awk -v ref="$SRC" '
+     thermal_source_valid || return 1
+     awk -v ref="/data/vendor/thermal/decrypt.txt" '
        function hdr(s){return s~/^\[[^]]+\]$/}
        FILENAME==ref {if(/^[[:space:]]*$/||/^[[:space:]]*[#;]/)next;if(hdr($0)){rs[++rn]=$0;rc=rn}else if(rc)rr[rc]++;else bad=1;next}
        {if(/^[[:space:]]*$/||/^[[:space:]]*[#;]/)next;if(hdr($0)){cs[++cn]=$0;cc=cn}else if(cc)cr[cc]++;else bad=1}
        END{if(bad||rn<3||cn!=rn)exit 1;for(i=1;i<=rn;i++)if(rs[i]!=cs[i]||cr[i]<rr[i])exit 1;exit 0}
-     ' "$SRC" "$THERMAL" || return 1
-     awk '/^\\[NORMAL-SS-CPU7\\]/{f=1;next} /^\\[/{f=0} f&&$1=="target"{ok=1;exit} END{exit !ok}' "$SRC" || return 1
+     ' /data/vendor/thermal/decrypt.txt "$THERMAL" || return 1
      T=$THERMAL.k60restore.tmp
-     cp -p "$SRC" "$T" 2>/dev/null || return 1
+     cp -p /data/vendor/thermal/decrypt.txt "$T" 2>/dev/null || return 1
      chown root:system "$T" 2>/dev/null || { rm -f "$T"; return 1; }
      chmod 0644 "$T" 2>/dev/null || { rm -f "$T"; return 1; }
      mv -f "$T" "$THERMAL" || return 1
