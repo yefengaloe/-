@@ -536,7 +536,7 @@ dx_define = """#ifndef DRM_FORMAT_MOD_QCOM_DX
 #endif
 """
 if "DRM_FORMAT_MOD_QCOM_DX" not in s:
-    s = dx_define + "\\n" + s
+    s = dx_define + "\n" + s
 if "K60_QCOM_P010_MULTIPLANAR_STITCH" in s:
     raise SystemExit("QCOM P010 multiplanar stitch patch already present")
 anchor = """      image->total_size = MAX2(image->total_size, layout->size);
