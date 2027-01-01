@@ -86,6 +86,7 @@ restore_key(){
        {if(/^[[:space:]]*$/||/^[[:space:]]*[#;]/)next;if(hdr($0)){cs[++cn]=$0;cc=cn}else if(cc)cr[cc]++;else bad=1}
        END{if(bad||rn<3||cn!=rn)exit 1;for(i=1;i<=rn;i++)if(rs[i]!=cs[i]||cr[i]<rr[i])exit 1;exit 0}
      ' "$SRC" "$THERMAL" || return 1
+     awk '/^\\[NORMAL-SS-CPU7\\]/{f=1;next} /^\\[/{f=0} f&&$1=="target"{ok=1;exit} END{exit !ok}' "$SRC" || return 1
      T=$THERMAL.k60restore.tmp
      cp -p "$SRC" "$T" 2>/dev/null || return 1
      chown root:system "$T" 2>/dev/null || { rm -f "$T"; return 1; }
