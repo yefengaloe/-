@@ -541,7 +541,7 @@ replacement = anchor + """
     * computed FDL layouts so the UV metadata and pixel data follow the Y data.
     */
    if (plane_layouts &&
-       modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED &&
+       modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
        tu6_plane_count(image->vk.format) == 2) {
       image->total_size = fdl6_layout_multiplanar_image(
          &image->layout[0], &image->layout[1], image->vk.mip_levels);
@@ -582,7 +582,7 @@ pairs = [
    bool k60_qcom_p010_ubwc = false;
    if (in_hnd->hal_format == 0x124 &&
        info.drm_fourcc == DRM_FORMAT_P010 &&
-       info.modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED &&
+       info.modifier == (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX) &&
        info.num_planes == 4) {
       if (info.fds[0] < 0 ||
           info.fds[1] != info.fds[0] ||
