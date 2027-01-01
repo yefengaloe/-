@@ -1,5 +1,5 @@
 #!/system/bin/sh
-MODDIR=\${0%/*}
+MODDIR=${0%/*}
 /system/bin/sh "$MODDIR/tune_ctl.sh" init >/dev/null 2>&1
 SRC_DRIVER=$MODDIR/turnip/vulkan.adreno.so
 DST_DRIVER=/vendor/lib64/hw/vulkan.adreno.so
