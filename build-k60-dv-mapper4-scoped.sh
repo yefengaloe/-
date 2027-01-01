@@ -553,9 +553,7 @@ pairs = [
                                             out_layouts, max_planes);""",
 """   VkResult result = vk_gralloc_to_drm_explicit_layout(&gr_handle, out,
                                                        out_layouts, max_planes);
-   mesa_logi("K60_DV_AHB_LAYOUT_RESULT result=%d format=0x%x %ux%u stride=%u",
-             result, description.format, description.width, description.height,
-             description.stride);
+   mesa_logi("K60_DV_AHB_LAYOUT_RESULT result=%d", result);
    return result;"""),
 ("""   /* Verify description. */
    bool gpu_usage = desc.usage & (AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |""",
