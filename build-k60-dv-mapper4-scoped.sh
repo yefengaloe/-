@@ -768,7 +768,7 @@ pairs = [
    }
 
    switch (info.drm_fourcc) {""",
-"""   int gralloc_ret = u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc(),
+"""   int gralloc_ret = u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc_for_handle(&gr_handle),
                                                        &gr_handle, &info);
    mesa_logi("K60_DV_AHB_BASIC ret=%d hal=0x%x stride=%d",
              gralloc_ret, gr_handle.hal_format, gr_handle.pixel_stride);
@@ -787,7 +787,7 @@ pairs = [
    }
 
    switch (color_info.yuv_color_space) {""",
-"""   int color_ret = u_gralloc_get_buffer_color_info(vk_android_get_ugralloc(),
+"""   int color_ret = u_gralloc_get_buffer_color_info(vk_android_get_ugralloc_for_handle(&gr_handle),
                                                    &gr_handle, &color_info);
    mesa_logi("K60_DV_AHB_COLOR ret=%d", color_ret);
    if (color_ret != 0) {
@@ -827,6 +827,12 @@ for idx, (old, new) in enumerate(pairs, 3):
         continue
     s = s.replace(old, new)
     print(f"VK_ANDROID_DIAGNOSTIC_ANCHOR_{idx}_APPLIED={count}")
+
+if "int gralloc_ret = u_gralloc_get_buffer_basic_info(vk_android_get_ugralloc_for_handle(&gr_handle)" not in s:
+    raise SystemExit("FATAL: final AHB basic-info path lost direct QCOM routing")
+if "int color_ret = u_gralloc_get_buffer_color_info(vk_android_get_ugralloc_for_handle(&gr_handle)" not in s:
+    raise SystemExit("FATAL: final AHB color-info path lost direct QCOM routing")
+print("K60_FINAL_AHB_QCOM_ROUTING=PASS")
 
 for marker in ["K60_DV_QCOM_P010_NORMALIZED", "K60_DV_EXPLICIT_REJECT", "k60_qcom_p010_ubwc", "K60_QCOM_NV12_NORMALIZED", "K60_QCOM_NV12_LAYOUT_INVALID"]:
     if marker not in s:
