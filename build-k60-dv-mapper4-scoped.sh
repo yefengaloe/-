@@ -288,9 +288,6 @@ k60_hybrid_create(void)
    gr->base.ops.get_buffer_color_info = k60_hybrid_get_buffer_color_info;
    gr->base.ops.destroy = k60_hybrid_destroy;
 
-   mesa_logi("K60 ordinary-buffer provider: upstream fallback");
-
-   mesa_logi("Using K60 lazy HAL 0x124-only Mapper4 dispatcher");
    return &gr->base;
 }
 #endif
