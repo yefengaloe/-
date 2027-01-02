@@ -375,6 +375,7 @@ new_count = """   out->num_planes = layouts.size();
         drm_fourcc != DRM_FORMAT_NV12 ||
         drm_modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED))
       return -EINVAL;
+"""
 if s.count(old_count) != 1:
     raise SystemExit("Mapper4 plane-count anchor mismatch")
 s = s.replace(old_count, new_count, 1)
