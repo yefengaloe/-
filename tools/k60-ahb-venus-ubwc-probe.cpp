@@ -114,6 +114,8 @@ int main()
 
    printf("AHB_NATIVE_HANDLE_VERSION=%d NUM_FDS=%d NUM_INTS=%d\n",
           handle->version, handle->numFds, handle->numInts);
+   for (int i = 0; i < handle->numInts; ++i)
+      printf("AHB_INT_%d=0x%08x\n", i, (uint32_t)handle->data[handle->numFds + i]);
    for (int i = 0; i < handle->numFds; ++i)
       print_fd("AHB", i, handle->data[i]);
 
