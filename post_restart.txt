@@ -1,0 +1,21 @@
+===== CURRENT BOOT =====
+Sat Jan  2 11:44:59 CST 2027
+reboot
+===== RECENT TOMBSTONES =====
+total 20608
+-rw-rw-r--    1 1058     system      430312 Jan  2 03:44 tombstone_08
+-rw-rw-r--    1 1058     system      245501 Jan  2 03:44 tombstone_08.pb
+-rw-rw-r--    1 1058     system      416651 Jan  2 03:41 tombstone_07
+-rw-rw-r--    1 1058     system      235261 Jan  2 03:41 tombstone_07.pb
+-rw-rw-r--    1 1058     system      249340 Jan  2 03:32 tombstone_06
+-rw-rw-r--    1 1058     system      134854 Jan  2 03:32 tombstone_06.pb
+-rw-rw-r--    1 1058     system      251966 Jan  2 03:32 tombstone_05
+-rw-rw-r--    1 1058     system      136535 Jan  2 03:32 tombstone_05.pb
+-rw-rw-r--    1 1058     system      251305 Jan  2 03:32 tombstone_04
+-rw-rw-r--    1 1058     system      135878 Jan  2 03:32 tombstone_04.pb
+-rw-rw-r--    1 1058     system      249449 Jan  2 03:32 tombstone_03
+-rw-rw-r--    1 1058     system      134867 Jan  2 03:32 tombstone_03.pb
+-rw-rw-r--    1 1058     system      445148 Jan  2 03:29 tombstone_02
+-rw-rw-r--    1 1058     system      256132 Jan  2 03:29 tombstone_02.pb
+===== PSTORE =====
+total 0
