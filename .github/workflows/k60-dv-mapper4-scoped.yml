@@ -6,6 +6,7 @@ on:
     branches: [main]
     paths:
       - "build-k60-dv-mapper4-scoped.sh"
+      - "tools/k60-ahb-venus-ubwc-probe.cpp"
       - ".github/workflows/k60-dv-mapper4-scoped.yml"
   pull_request:
     paths:
@@ -46,5 +47,7 @@ jobs:
             out-dv-minimal/vulkan.adreno.so
             out-dv-minimal/K60_Turnip_P010_Mesa27.0_Minimal_8e3d04e.zip
             out-dv-minimal/build-info.txt
+            out-dv-minimal/k60-ahb-venus-ubwc-probe
+            out-dv-minimal/K60_AHB_Venus_UBWC_Probe.zip
           if-no-files-found: error
           retention-days: 14
