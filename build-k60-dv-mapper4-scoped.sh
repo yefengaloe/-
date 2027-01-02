@@ -443,7 +443,7 @@ if s.count(include_anchor) != 1:
     raise SystemExit("Mapper4 FourCC include anchor mismatch")
 s = s.replace(include_anchor,
               '#include <limits.h>\n#include <stdint.h>\n#include "drm-uapi/drm_fourcc.h"\n' + include_anchor, 1)
-if "DRM_FORMAT_MOD_QCOM_DX" not in s:
+if "#define DRM_FORMAT_MOD_QCOM_DX" not in s:
     s = """#ifndef DRM_FORMAT_MOD_QCOM_DX
 #define DRM_FORMAT_MOD_QCOM_DX 0x0500000000000002ULL
 #endif
