@@ -119,7 +119,7 @@ jobs:
             "include/generated-headers/hardware/interfaces/graphics/common/aidl/android.hardware.graphics.common-V4-ndk-source/gen/include"
           )
           CFLAGS=()
-          for rel in "\${INCLUDE_DIRS[@]}"; do
+          for rel in "${INCLUDE_DIRS[@]}"; do
             if [[ -d "$VNDK_ROOT/$rel" ]]; then CFLAGS+=("-I$VNDK_ROOT/$rel"); fi
           done
           LIBS=(
@@ -135,8 +135,8 @@ jobs:
           LIBS+=(-landroid -lmediandk -ldl)
           "$CXX" -std=c++17 -O2 -fPIE -pie -fno-exceptions \
             -fno-unwind-tables -fno-asynchronous-unwind-tables -nostdlib++ \
-            "\${CFLAGS[@]}" tools/k60-mediacodec-venus-ubwc-probe.cpp \
-            -o out/k60-mediacodec-venus-ubwc-probe "\${LIBS[@]}"
+            "${CFLAGS[@]}" tools/k60-mediacodec-venus-ubwc-probe.cpp \
+            -o out/k60-mediacodec-venus-ubwc-probe "${LIBS[@]}"
           file out/k60-mediacodec-venus-ubwc-probe
           "$READELF" -h out/k60-mediacodec-venus-ubwc-probe | grep -E "Class:|Machine:|Type:"
           "$READELF" -d out/k60-mediacodec-venus-ubwc-probe | grep NEEDED
