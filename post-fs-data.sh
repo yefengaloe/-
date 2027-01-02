@@ -5,7 +5,7 @@ THERMAL_DIR=/data/vendor/thermal
 CONFIG_DIR=$THERMAL_DIR/config
 SRC=$THERMAL_DIR/decrypt.txt
 DST=$CONFIG_DIR/thermal-normal.conf
-TMP=$MODDIR/.thermal-normal.conf.tmp.$$
+TMP=$CONFIG_DIR/.thermal-normal.conf.tmp.$
 
 if [ ! -d "$CONFIG_DIR" ]; then
   mkdir -p "$CONFIG_DIR" 2>/dev/null || exit 0
@@ -148,12 +148,6 @@ write_override_from() {
     return 1
   }
 
-  MOD_DEV=$(stat -c '%d' "$MODDIR" 2>/dev/null)
-  CFG_DEV=$(stat -c '%d' "$CONFIG_DIR" 2>/dev/null)
-  [ -n "$MOD_DEV" ] && [ "$MOD_DEV" = "$CFG_DEV" ] || {
-    rm -f "$TMP"
-    return 1
-  }
   if ! mv -f "$TMP" "$DST"; then
     rm -f "$TMP"
     return 1
