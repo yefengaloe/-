@@ -399,6 +399,14 @@ new_fd = "      if (!k60_qcom_ubwc && out->offsets[i] == 0 && i > 0)"
 if s.count(old_fd) != 1:
     raise SystemExit("Mapper4 FD-index heuristic anchor mismatch")
 s = s.replace(old_fd, new_fd, 1)
+old_fd_check = """      if (fd_index >= hnd->handle->numFds)
+         return -EINVAL;"""
+new_fd_check = """      if (fd_index < 0 || fd_index >= hnd->handle->numFds ||
+          hnd->handle->data[fd_index] < 0)
+         return -EINVAL;"""
+if s.count(old_fd_check) != 1:
+    raise SystemExit("Mapper4 FD bounds anchor mismatch")
+s = s.replace(old_fd_check, new_fd_check, 1)
 layout_anchor = "      out->strides[i] = layouts[i].strideInBytes;"
 layout_guard = """      const auto &layout = layouts[i];
       const int64_t offset = layout.offsetInBytes;
@@ -434,7 +442,12 @@ include_anchor = '#include "u_gralloc_internal.h"'
 if s.count(include_anchor) != 1:
     raise SystemExit("Mapper4 FourCC include anchor mismatch")
 s = s.replace(include_anchor,
-              '#include <limits.h>\n#include "drm-uapi/drm_fourcc.h"\n' + include_anchor, 1)
+              '#include <limits.h>\n#include <stdint.h>\n#include "drm-uapi/drm_fourcc.h"\n' + include_anchor, 1)
+if "DRM_FORMAT_MOD_QCOM_DX" not in s:
+    s = """#ifndef DRM_FORMAT_MOD_QCOM_DX
+#define DRM_FORMAT_MOD_QCOM_DX 0x0500000000000002ULL
+#endif
+""" + s
 pattern = re.compile(
     r"status\s*=\s*android::gralloc4::decodePixelFormatFourCC\(encoded_format,\s*&drm_fourcc\);\s*if \(status != android::OK\)\s*return -EINVAL;"
 )
