@@ -1099,7 +1099,7 @@ INFO
   cd "$OUT"
   zip -9 -q "K60_Turnip_P010_Mesa27.0_Minimal_8e3d04e.zip" vulkan.adreno.so build-info.txt
 )
-echo "BUILD_RESULT=PASS"
+echo "DRIVER_BUILD_RESULT=PASS"
 echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
 
 # Build a read-only Android 15 Mapper4 probe for Qualcomm Venus UBWC NV12.
@@ -1118,4 +1118,5 @@ fi
 )
 echo "VENUS_UBWC_PROBE_BUILD=PASS"
 echo "VENUS_UBWC_PROBE_SHA256=$(sha256sum "$PROBE" | awk '{print $1}')"
+echo "BUILD_RESULT=PASS"
 
