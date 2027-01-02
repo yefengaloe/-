@@ -1,6 +1,7 @@
 #include <aidl/android/hardware/graphics/common/PlaneLayout.h>
 #include <android/hardware/graphics/mapper/4.0/IMapper.h>
 #include <android/hardware_buffer.h>
+#include <android/native_window.h>
 #include <media/NdkImage.h>
 #include <media/NdkImageReader.h>
 #include <media/NdkMediaCodec.h>
@@ -12,6 +13,7 @@
 #include <gralloctypes/Gralloc4.h>
 #include <inttypes.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/stat.h>
