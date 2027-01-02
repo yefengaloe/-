@@ -1031,11 +1031,13 @@ meson setup "$MESA/build" "$MESA" \
     -Degl=disabled \
     -Dandroid-libbacktrace=disabled
 # Verify that Mapper4 is compiled, while the format-aware dispatcher preserves
-# Qualcomm Gralloc for every non-HAL-0x124 buffer.
+# Qualcomm Gralloc fallback for all formats except the two scoped Mapper4 HAL formats.
 grep -q 'u_gralloc_qcom' "$MESA/build/build.ninja" || die "QCOM Gralloc provider is absent"
 grep -q 'u_gralloc_imapper4_api.cpp' "$MESA/build/build.ninja" || die "IMapper4 provider source is absent"
 grep -q 'USE_IMAPPER4_METADATA_API' "$MESA/build/build.ninja" || die "IMapper4 metadata API macro is absent"
 grep -q 'k60_hybrid_create' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "K60 format-aware dispatcher source is absent"
+grep -q 'hnd->hal_format == 0x124 || hnd->hal_format == 0x7fa30c06' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "Venus UBWC Mapper4 routing is absent"
+grep -q 'drm_modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED' "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" || die "Venus UBWC Mapper4 modifier guard is absent"
 echo "SCOPED_MAPPER4_BUILD_GRAPH=PASS"
 
 # Build only the deliverable Vulkan HAL target; Mesa test executables are excluded.
@@ -1083,7 +1085,7 @@ Device target: Redmi K60 / mondrian / SM8475 / Adreno 730
 Android target API: $ANDROID_API
 ABI: arm64-v8a (AArch64)
 Kernel backend: KGSL
-Gralloc: format-aware AUTO dispatcher; HAL 0x124 uses lazy IMapper4 metadata, all other HAL formats use Mesa upstream fallback. No global provider reorder. Android platform libc++.so linked for std::__1 ABI.
+Gralloc: format-aware AUTO dispatcher; HAL 0x124 and HAL 0x7fa30c06 use lazy IMapper4 metadata, all other HAL formats use Mesa upstream fallback. No global provider reorder. Android platform libc++.so linked for std::__1 ABI.
 Mesa commit: $ACTUAL
 FD730 Gen1 quirk: has_scalar_predicates=False; has_early_preamble=False (source-level equivalent of baseline d625286f).
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
