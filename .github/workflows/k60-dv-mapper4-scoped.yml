@@ -3,14 +3,13 @@ name: K60 QCOM P010 and Venus NV12 UBWC import candidate
 
 on:
   push:
-    branches: [k60-ubwc-nv12-fix-v1]
+    branches: [k60-ubwc-nv12-fix-v1, k60-ubwc-nv12-release-v1]
     paths:
       - "build-k60-dv-mapper4-scoped.sh"
       - ".github/workflows/k60-dv-mapper4-scoped.yml"
   pull_request:
     paths:
       - "build-k60-dv-mapper4-scoped.sh"
-      - "tools/k60-ahb-venus-ubwc-probe.cpp"
       - ".github/workflows/k60-dv-mapper4-scoped.yml"
   workflow_dispatch:
 
