@@ -1054,3 +1054,20 @@ INFO
 echo "BUILD_RESULT=PASS"
 echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
 
+# Build a read-only Android 15 Mapper4 probe for Qualcomm Venus UBWC NV12.
+PROBE="$OUT/k60-ahb-venus-ubwc-probe"
+"$CXX" -std=c++17 -O2 -fPIE -pie -fno-exceptions \
+    -fno-unwind-tables -fno-asynchronous-unwind-tables -nostdlib++ \
+    $MAPPER_CFLAGS "$ROOT/tools/k60-ahb-venus-ubwc-probe.cpp" \
+    -o "$PROBE" $MAPPER_LIBS -landroid -ldl
+"$NDK_BIN/llvm-readelf" -h "$PROBE" | grep -q 'AArch64' || die "Venus UBWC probe is not AArch64"
+if "$NDK_BIN/llvm-nm" -D --undefined-only "$PROBE" | grep -q '__ndk1'; then
+    die "Probe has incompatible NDK C++ ABI"
+fi
+(
+  cd "$OUT"
+  zip -9 -q K60_AHB_Venus_UBWC_Probe.zip k60-ahb-venus-ubwc-probe
+)
+echo "VENUS_UBWC_PROBE_BUILD=PASS"
+echo "VENUS_UBWC_PROBE_SHA256=$(sha256sum "$PROBE" | awk '{print $1}')"
+
