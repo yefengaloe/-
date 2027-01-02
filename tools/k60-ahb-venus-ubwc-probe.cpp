@@ -165,7 +165,13 @@ int main()
       int fd_index = 0;
       for (size_t i = 0; status == android::OK && i < layouts.size(); ++i) {
          const auto &p = layouts[i];
-         if (p.offsetInBytes == 0 && i > 0)
+         /*
+          * HAL 0x7fa30c06 is a single-FD Qualcomm UBWC allocation.
+          * Its zero-offset metadata plane is not a second FD boundary.
+          * Do not apply the generic zero-offset heuristic to this format.
+          */
+         if (actual.format != 0x7fa30c06 &&
+             p.offsetInBytes == 0 && i > 0)
             ++fd_index;
 
          printf("PLANE_%zu offset=%" PRId64 " stride=%" PRId64
