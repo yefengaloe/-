@@ -1,15 +1,17 @@
-name: K60 minimal HAL 0x124 Dolby Vision build
+name: K60 QCOM P010 and Venus NV12 UBWC import candidate
 # Rebuild after QCOM DX modifier definition fix.
 
 on:
   push:
-    branches: [main]
+    branches: [k60-ubwc-nv12-fix-v1]
     paths:
       - "build-k60-dv-mapper4-scoped.sh"
+      - "tools/k60-ahb-venus-ubwc-probe.cpp"
       - ".github/workflows/k60-dv-mapper4-scoped.yml"
   pull_request:
     paths:
       - "build-k60-dv-mapper4-scoped.sh"
+      - "tools/k60-ahb-venus-ubwc-probe.cpp"
       - ".github/workflows/k60-dv-mapper4-scoped.yml"
   workflow_dispatch:
 
@@ -18,7 +20,7 @@ permissions:
 
 jobs:
   build-scoped-mapper4:
-    name: Mesa 27 / Android 15 / minimal HAL 0x124 Dolby Vision
+    name: Mesa 27 / Android 15 / scoped QCOM UBWC
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -35,16 +37,18 @@ jobs:
             meson mako pyyaml packaging
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-      - name: Build scoped HAL 0x124 Mapper4 driver
+      - name: Build scoped P010 + Venus NV12 UBWC Mapper4 driver and metadata probe
         run: bash ./build-k60-dv-mapper4-scoped.sh
 
       - name: Upload isolated test artifact
         uses: actions/upload-artifact@v4
         with:
-          name: K60-DV-Minimal-HAL0124
+          name: K60-QCOM-UBWC-NV12-Candidate
           path: |
             out-dv-minimal/vulkan.adreno.so
-            out-dv-minimal/K60_Turnip_P010_Mesa27.0_Minimal_8e3d04e.zip
+            out-dv-minimal/K60_Turnip_P010_VenusUBWC_NV12_Mesa27.0_8e3d04e.zip
             out-dv-minimal/build-info.txt
+            out-dv-minimal/k60-ahb-venus-ubwc-probe
+            out-dv-minimal/K60_AHB_Venus_UBWC_Probe.zip
           if-no-files-found: error
           retention-days: 14
