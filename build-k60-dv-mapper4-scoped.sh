@@ -413,9 +413,11 @@ layout_guard = """      const auto &layout = layouts[i];
       const int64_t stride = layout.strideInBytes;
       const int64_t total_size = layout.totalSizeInBytes;
       if (offset < 0 || offset > INT_MAX || stride <= 0 ||
-          stride > INT_MAX || total_size <= 0)
+          stride > INT_MAX)
          return -EINVAL;
       if (k60_qcom_ubwc) {
+         if (total_size <= 0)
+            return -EINVAL;
          const uint64_t uoffset = static_cast<uint64_t>(offset);
          const uint64_t usize = static_cast<uint64_t>(total_size);
          if (uoffset > UINT64_MAX - usize ||
