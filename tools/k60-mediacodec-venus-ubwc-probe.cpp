@@ -10,6 +10,7 @@
 #include <cutils/native_handle.h>
 #include <dlfcn.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <gralloctypes/Gralloc4.h>
 #include <inttypes.h>
 #include <stdint.h>
@@ -191,10 +192,26 @@ int main(int argc, char **argv)
    AMediaExtractor *extractor = AMediaExtractor_new();
    if (!extractor)
       return 12;
-   media_status_t status = AMediaExtractor_setDataSource(extractor, path);
-   printf("EXTRACTOR_SET_SOURCE=%d\n", status);
-   if (status != AMEDIA_OK)
+   int source_fd = open(path, O_RDONLY | O_CLOEXEC);
+   if (source_fd < 0) {
+      printf("SOURCE_OPEN_FAILED errno=%d (%s)\n", errno, strerror(errno));
       return 13;
+   }
+   struct stat source_stat = {};
+   if (fstat(source_fd, &source_stat) != 0 || source_stat.st_size <= 0) {
+      printf("SOURCE_FSTAT_FAILED errno=%d (%s) size=%" PRId64 "\n",
+             errno, strerror(errno), (int64_t)source_stat.st_size);
+      close(source_fd);
+      return 13;
+   }
+   printf("SOURCE_FD_OPEN=OK SIZE=%" PRId64 "\n", (int64_t)source_stat.st_size);
+   media_status_t status = AMediaExtractor_setDataSourceFd(
+      extractor, source_fd, 0, (int64_t)source_stat.st_size);
+   printf("EXTRACTOR_SET_SOURCE_FD=%d\n", status);
+   if (status != AMEDIA_OK) {
+      close(source_fd);
+      return 13;
+   }
 
    ssize_t video_track = -1;
    AMediaFormat *track_format = nullptr;
@@ -312,6 +329,7 @@ int main(int argc, char **argv)
    AMediaCodec_delete(codec);
    AImageReader_delete(reader);
    AMediaExtractor_delete(extractor);
+   close(source_fd);
    if (nativewindow)
       dlclose(nativewindow);
    puts("K60_MEDIACODEC_UBWC_PROBE_DONE=1");
