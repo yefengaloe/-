@@ -178,8 +178,8 @@ if s.count(table_anchor) != 1:
 hybrid = r"""
 #ifdef USE_IMAPPER4_METADATA_API
 /*
- * K60: keep Mapper4 out of the global AUTO provider list. The upstream
- * fallback handles ordinary buffers; Mapper4 is instantiated lazily only
+ * K60: AUTO uses a format-aware hybrid provider. The explicit upstream
+ * GRALLOC4 provider remains registered; the hybrid instantiates Mapper4 lazily
  * for the explicitly supported QCOM UBWC HAL formats 0x124 and 0x7fa30c06.
  */
 static simple_mtx_t k60_mapper4_mutex = SIMPLE_MTX_INITIALIZER;
@@ -303,25 +303,25 @@ table_entry = """} u_grallocs[] = {
 s = s.replace(table, table_entry, 1)
 mapper4_entry = "   {.type = U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create},"
 if s.count(mapper4_entry) != 1:
-    raise SystemExit("Expected exactly one global Mapper4 provider entry")
-s = s.replace(mapper4_entry, "   /* Mapper4 is accessed only through the lazy HAL 0x124 dispatcher. */", 1)
+    raise SystemExit("Expected exactly one upstream explicit Mapper4 provider entry")
+# Keep the explicit GRALLOC4 provider intact. AUTO selects the preceding
+# K60 hybrid entry first, while explicit U_GRALLOC_TYPE_GRALLOC4 requests
+# continue to instantiate the upstream Mapper4 implementation.
 if ("hnd->hal_format == 0x124 || hnd->hal_format == 0x7fa30c06" not in s or
     "u_gralloc_imapper_api_create()" not in s):
     raise SystemExit("Lazy Mapper4 routing validation failed")
-if mapper4_entry in s:
-    raise SystemExit("Global Mapper4 provider entry remains")
+if mapper4_entry not in s:
+    raise SystemExit("Explicit Mapper4 provider registration was unexpectedly removed")
 p.write_text(s, encoding="utf-8")
-print("K60_LAZY_MAPPER4_DISPATCH=PASS")
-print("K60_GLOBAL_MAPPER4_FALLBACK_DISABLED=PASS")
+print("K60_AUTO_HYBRID_DISPATCH=PASS")
+print("K60_EXPLICIT_MAPPER4_PROVIDER_PRESERVED=PASS")
 PY
 
 # Source-level checks can run before Meson configuration. The build graph
 # checks for IMapper4 are intentionally performed after meson setup below.
 grep -q 'k60_get_mapper4' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "Lazy Mapper4 initializer is absent"
 grep -q 'hnd->hal_format == 0x124 || hnd->hal_format == 0x7fa30c06' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "QCOM UBWC HAL selector is absent"
-if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c"; then
-    die "Global Mapper4 AUTO fallback remains enabled"
-fi
+grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "Explicit Mapper4 provider registration is absent"
 grep -q 'U_GRALLOC_TYPE_AUTO, .create = k60_hybrid_create' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "K60 AUTO dispatcher is absent"
 git -C "$MESA" diff --check
 echo "SCOPED_LAZY_MAPPER4_SOURCE=PASS"
