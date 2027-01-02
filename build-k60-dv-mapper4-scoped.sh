@@ -357,36 +357,71 @@ import pathlib, sys
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8")
 old_count = "   out->num_planes = layouts.size();"
-new_count = """   out->num_planes = layouts.size();
+new_count = """   /* Validate before touching the fixed four-entry output arrays. */
+   if (layouts.empty() || layouts.size() > 4 || hnd->handle->numFds < 1)
+      return -EINVAL;
+
+   const bool k60_qcom_ubwc =
+      hnd->hal_format == 0x124 || hnd->hal_format == 0x7fa30c06;
 
    if (hnd->hal_format == 0x124 &&
-       (layouts.size() != 4 || hnd->handle->numFds < 1))
+       (layouts.size() != 4 || drm_fourcc != DRM_FORMAT_P010 ||
+        drm_modifier != (DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX)))
       return -EINVAL;
 
    if (hnd->hal_format == 0x7fa30c06 &&
-       (layouts.size() != 4 || hnd->handle->numFds < 1 ||
-        layouts[0].offsetInBytes <= 0 ||
-        layouts[1].offsetInBytes <= 0 ||
-        layouts[2].offsetInBytes != 0 ||
-        layouts[3].offsetInBytes <= 0 ||
-        drm_fourcc != DRM_FORMAT_NV12 ||
+       (layouts.size() != 4 || layouts[0].offsetInBytes <= 0 ||
+        layouts[1].offsetInBytes <= 0 || layouts[2].offsetInBytes != 0 ||
+        layouts[3].offsetInBytes <= 0 || drm_fourcc != DRM_FORMAT_NV12 ||
         drm_modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED))
       return -EINVAL;
+
+   uint64_t allocation_size = 0;
+   if (k60_qcom_ubwc) {
+      hidl_vec<uint8_t> encoded_allocation_size;
+      err = GetMetadata(gr4->mapper, hnd->handle,
+                        android::gralloc4::MetadataType_AllocationSize,
+                        &encoded_allocation_size);
+      if (err != Error::NONE ||
+          android::gralloc4::decodeAllocationSize(encoded_allocation_size,
+                                                   &allocation_size) != android::OK ||
+          allocation_size == 0)
+         return -EINVAL;
+   }
+
+   out->num_planes = layouts.size();
 """
 if s.count(old_count) != 1:
     raise SystemExit("Mapper4 plane-count anchor mismatch")
 s = s.replace(old_count, new_count, 1)
 old_fd = "      if (out->offsets[i] == 0 && i > 0)"
-new_fd = "      if (hnd->hal_format != 0x124 && hnd->hal_format != 0x7fa30c06 && out->offsets[i] == 0 && i > 0)"
+new_fd = "      if (!k60_qcom_ubwc && out->offsets[i] == 0 && i > 0)"
 if s.count(old_fd) != 1:
     raise SystemExit("Mapper4 FD-index heuristic anchor mismatch")
 s = s.replace(old_fd, new_fd, 1)
-if ("hnd->hal_format == 0x124 &&" not in s or
-    "hnd->hal_format == 0x7fa30c06 &&" not in s or
-    "hnd->hal_format != 0x124 && hnd->hal_format != 0x7fa30c06" not in s):
-    raise SystemExit("QCOM UBWC FD0-only Mapper4 guard validation failed")
+layout_anchor = "      out->strides[i] = layouts[i].strideInBytes;"
+layout_guard = """      const auto &layout = layouts[i];
+      const int64_t offset = layout.offsetInBytes;
+      const int64_t stride = layout.strideInBytes;
+      const int64_t total_size = layout.totalSizeInBytes;
+      if (offset < 0 || offset > INT_MAX || stride <= 0 ||
+          stride > INT_MAX || total_size <= 0)
+         return -EINVAL;
+      if (k60_qcom_ubwc) {
+         const uint64_t uoffset = static_cast<uint64_t>(offset);
+         const uint64_t usize = static_cast<uint64_t>(total_size);
+         if (uoffset > UINT64_MAX - usize ||
+             uoffset + usize > allocation_size)
+            return -EINVAL;
+      }
+      out->strides[i] = static_cast<int>(stride);"""
+if s.count(layout_anchor) != 1:
+    raise SystemExit("Mapper4 layout validation anchor mismatch")
+s = s.replace(layout_anchor, layout_guard, 1)
+if "MetadataType_AllocationSize" not in s or "total_size = layout.totalSizeInBytes" not in s:
+    raise SystemExit("Mapper4 QCOM plane bounds validation missing")
 p.write_text(s, encoding="utf-8")
-print("MAPPER4_QCOM_UBWC_FD0_ONLY=PASS")
+print("MAPPER4_PLANE_BOUNDS_AND_QCOM_ALLOCATION_VALIDATION=PASS")
 PYFD
 
 # Mapper4 reports HAL 0x124 as DRM_FORMAT_NV12 even though the buffer is
@@ -399,7 +434,7 @@ include_anchor = '#include "u_gralloc_internal.h"'
 if s.count(include_anchor) != 1:
     raise SystemExit("Mapper4 FourCC include anchor mismatch")
 s = s.replace(include_anchor,
-              '#include "drm-uapi/drm_fourcc.h"\n' + include_anchor, 1)
+              '#include <limits.h>\n#include "drm-uapi/drm_fourcc.h"\n' + include_anchor, 1)
 pattern = re.compile(
     r"status\s*=\s*android::gralloc4::decodePixelFormatFourCC\(encoded_format,\s*&drm_fourcc\);\s*if \(status != android::OK\)\s*return -EINVAL;"
 )
