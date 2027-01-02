@@ -1092,12 +1092,12 @@ ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed
 Scoped routing: only HAL 0x124 and HAL 0x7fa30c06 select Mapper4; all other HAL formats select Mesa's upstream fallback provider. P010_UBWC and Venus NV12 UBWC are normalized from validated four-entry hardware layouts to two logical Vulkan planes, then Turnip stitches the Y/UV FDL layouts using QCOM UBWC allocation rules.
 
 HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four hardware layout entries must all reference native_handle FD0; FD1 remains the private Qualcomm metadata sidecar. The Vulkan explicit-layout boundary retains the first two data pitches, reports two logical planes with offsets 0,0, and bypasses the generic disjoint-plane heuristic only for this exact HAL/FourCC/modifier case. Turnip then uses fdl6_layout_multiplanar_image() to calculate the UV metadata/data offsets. All other formats and modifiers retain upstream handling. The legacy QCOM fallback also retains its two-logical-plane FD0 guard.
-Build profile: minimal Dolby Vision P010 fix; diagnostic logging removed; unrelated linear P010 HAL mapping omitted. Legacy QCOM FD0 guard retained as a defensive fallback.
+Build profile: scoped QCOM P010_UBWC plus Venus NV12 UBWC AHB import candidate; no global Gralloc provider reorder and no diagnostic logging in the driver. Venus NV12 accepts only the validated four-plane, single-FD QCOM UBWC layout.
 Package note: Android Vulkan HAL driver payload for vulkan.adreno.so; standalone payload only, not a replacement for the user's complete KernelSU module.
 INFO
 (
   cd "$OUT"
-  zip -9 -q "K60_Turnip_P010_Mesa27.0_Minimal_8e3d04e.zip" vulkan.adreno.so build-info.txt
+  zip -9 -q "K60_Turnip_P010_VenusUBWC_NV12_Mesa27.0_8e3d04e.zip" vulkan.adreno.so build-info.txt
 )
 echo "DRIVER_BUILD_RESULT=PASS"
 echo "DRIVER_SHA256=$(sha256sum "$OUT/vulkan.adreno.so" | awk '{print $1}')"
