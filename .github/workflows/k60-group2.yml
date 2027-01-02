@@ -1,0 +1,46 @@
+name: K60 Turnip Group 2 Mapper4 / FD0 build
+
+on:
+  push:
+    branches: [test-group2-mapper4-fd0-only]
+    paths:
+      - "build-k60-group2.sh"
+      - ".github/workflows/k60-group2.yml"
+      - "GROUP2_PLAN.md"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-group2-android-arm64:
+    name: Mesa 27 Group 2 / Android 15 / KGSL
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout Group 2 build recipe and original reference binary
+        uses: actions/checkout@v4
+
+      - name: Install host build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential git curl unzip zip tar ninja-build flex bison \
+            glslang-tools pkg-config python3-pip patchelf
+          python3 -m pip install --user --break-system-packages \
+            meson mako pyyaml packaging
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build and validate Group 2 only
+        run: bash ./build-k60-group2.sh
+
+      - name: Upload standalone Group 2 driver
+        uses: actions/upload-artifact@v4
+        with:
+          name: K60-Turnip-Group2-Mesa27-Android15
+          path: |
+            out/vulkan.adreno.so
+            out/K60_Turnip_Group2_Mesa27.0_8e3d04e.zip
+            out/build-info.txt
+          if-no-files-found: error
+          retention-days: 14
