@@ -180,7 +180,7 @@ hybrid = r"""
 /*
  * K60: keep Mapper4 out of the global AUTO provider list. The upstream
  * fallback handles ordinary buffers; Mapper4 is instantiated lazily only
- * for HAL 0x124.
+ * for the explicitly supported QCOM UBWC HAL formats 0x124 and 0x7fa30c06.
  */
 static simple_mtx_t k60_mapper4_mutex = SIMPLE_MTX_INITIALIZER;
 
@@ -208,7 +208,7 @@ static struct u_gralloc *
 k60_select_gralloc(struct k60_hybrid_gralloc *gr,
                    struct u_gralloc_buffer_handle *hnd)
 {
-   if (hnd->hal_format == 0x124)
+   if (hnd->hal_format == 0x124 || hnd->hal_format == 0x7fa30c06)
       return k60_get_mapper4(gr);
 
    return gr->fallback;
@@ -308,7 +308,8 @@ mapper4_entry = "   {.type = U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imappe
 if s.count(mapper4_entry) != 1:
     raise SystemExit("Expected exactly one global Mapper4 provider entry")
 s = s.replace(mapper4_entry, "   /* Mapper4 is accessed only through the lazy HAL 0x124 dispatcher. */", 1)
-if "hnd->hal_format == 0x124" not in s or "u_gralloc_imapper_api_create()" not in s:
+if ("hnd->hal_format == 0x124 || hnd->hal_format == 0x7fa30c06" not in s or
+    "u_gralloc_imapper_api_create()" not in s):
     raise SystemExit("Lazy Mapper4 routing validation failed")
 if mapper4_entry in s:
     raise SystemExit("Global Mapper4 provider entry remains")
@@ -320,7 +321,7 @@ PY
 # Source-level checks can run before Meson configuration. The build graph
 # checks for IMapper4 are intentionally performed after meson setup below.
 grep -q 'k60_get_mapper4' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "Lazy Mapper4 initializer is absent"
-grep -q 'hnd->hal_format == 0x124' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "HAL 0x124 selector is absent"
+grep -q 'hnd->hal_format == 0x124 || hnd->hal_format == 0x7fa30c06' "$MESA/src/util/u_gralloc/u_gralloc.c" || die "QCOM UBWC HAL selector is absent"
 if grep -q 'U_GRALLOC_TYPE_GRALLOC4, .create = u_gralloc_imapper_api_create' "$MESA/src/util/u_gralloc/u_gralloc.c"; then
     die "Global Mapper4 AUTO fallback remains enabled"
 fi
@@ -350,10 +351,10 @@ p.write_text(s, encoding="utf-8")
 print("MAPPER4_CHROMA_SITING_LATER_AIDL_CASES=REMOVED")
 PY
 
-# Qualcomm HAL 0x124 P010_UBWC on mondrian reports four Mapper4 DRM
-# modifier planes, but all four belong to native_handle FD0. FD1 is a private
-# Qualcomm metadata sidecar. Mesa's generic offset==0 heuristic would wrongly
-# move planes 2/3 to FD1, so bypass that heuristic for HAL 0x124 only.
+# Qualcomm HAL 0x124 P010_UBWC and HAL 0x7fa30c06 Venus UBWC can report
+# four Mapper4 layout entries backed by native_handle FD0. FD1 is a private
+# Qualcomm metadata sidecar. Keep the generic offset==0 FD heuristic for all
+# unrelated formats, and apply the FD0 exception only to these exact formats.
 python3 - "$MESA/src/util/u_gralloc/u_gralloc_imapper4_api.cpp" <<'PYFD'
 import pathlib, sys
 p = pathlib.Path(sys.argv[1])
@@ -363,19 +364,31 @@ new_count = """   out->num_planes = layouts.size();
 
    if (hnd->hal_format == 0x124 &&
        (layouts.size() != 4 || hnd->handle->numFds < 1))
-      return -EINVAL;"""
+      return -EINVAL;
+
+   if (hnd->hal_format == 0x7fa30c06 &&
+       (layouts.size() != 4 || hnd->handle->numFds < 1 ||
+        layouts[0].offsetInBytes <= 0 ||
+        layouts[1].offsetInBytes <= 0 ||
+        layouts[2].offsetInBytes != 0 ||
+        layouts[3].offsetInBytes <= 0 ||
+        drm_fourcc != DRM_FORMAT_NV12 ||
+        drm_modifier != DRM_FORMAT_MOD_QCOM_COMPRESSED))
+      return -EINVAL;
 if s.count(old_count) != 1:
     raise SystemExit("Mapper4 plane-count anchor mismatch")
 s = s.replace(old_count, new_count, 1)
 old_fd = "      if (out->offsets[i] == 0 && i > 0)"
-new_fd = "      if (hnd->hal_format != 0x124 && out->offsets[i] == 0 && i > 0)"
+new_fd = "      if (hnd->hal_format != 0x124 && hnd->hal_format != 0x7fa30c06 && out->offsets[i] == 0 && i > 0)"
 if s.count(old_fd) != 1:
     raise SystemExit("Mapper4 FD-index heuristic anchor mismatch")
 s = s.replace(old_fd, new_fd, 1)
-if "hnd->hal_format == 0x124 &&" not in s or "hnd->hal_format != 0x124 && out->offsets[i] == 0" not in s:
-    raise SystemExit("HAL 0x124 FD0-only Mapper4 guard validation failed")
+if ("hnd->hal_format == 0x124 &&" not in s or
+    "hnd->hal_format == 0x7fa30c06 &&" not in s or
+    "hnd->hal_format != 0x124 && hnd->hal_format != 0x7fa30c06" not in s):
+    raise SystemExit("QCOM UBWC FD0-only Mapper4 guard validation failed")
 p.write_text(s, encoding="utf-8")
-print("MAPPER4_HAL0124_FD0_ONLY=PASS")
+print("MAPPER4_QCOM_UBWC_FD0_ONLY=PASS")
 PYFD
 
 # Mapper4 reports HAL 0x124 as DRM_FORMAT_NV12 even though the buffer is
@@ -457,6 +470,14 @@ replacement = anchor + """
       image->total_size = fdl6_layout_multiplanar_image(
          &image->layout[0], &image->layout[1], image->vk.mip_levels);
    }
+   
+   if (plane_layouts &&
+       modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED &&
+       image->vk.format == VK_FORMAT_G8_B8R8_2PLANE_420_UNORM &&
+       tu6_plane_count(image->vk.format) == 2) {
+      image->total_size = fdl6_layout_multiplanar_image(
+         &image->layout[0], &image->layout[1], image->vk.mip_levels);
+   }
    /* K60_QCOM_P010_MULTIPLANAR_STITCH */
 """
 if s.count(anchor) != 1:
@@ -509,6 +530,30 @@ new1 = """   if (u_gralloc_get_buffer_basic_info(u_gralloc, in_hnd, &info) != 0)
       k60_qcom_p010_ubwc = true;
    }
 
+   bool k60_qcom_nv12_ubwc = false;
+   if (in_hnd->hal_format == 0x7fa30c06 &&
+       info.drm_fourcc == DRM_FORMAT_NV12 &&
+       info.modifier == DRM_FORMAT_MOD_QCOM_COMPRESSED &&
+       info.num_planes == 4) {
+      if (info.fds[0] < 0 ||
+          info.fds[1] != info.fds[0] ||
+          info.fds[2] != info.fds[0] ||
+          info.fds[3] != info.fds[0] ||
+          info.offsets[0] <= 0 ||
+          info.offsets[1] <= 0 ||
+          info.offsets[2] != 0 ||
+          info.offsets[3] <= 0 ||
+          info.strides[0] <= 0 ||
+          info.strides[1] <= 0 ||
+          info.strides[0] != info.strides[1])
+         return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+
+      info.num_planes = 2;
+      info.offsets[0] = 0;
+      info.offsets[1] = 0;
+      k60_qcom_nv12_ubwc = true;
+   }
+
    if (info.num_planes > max_planes)
       return VK_ERROR_INVALID_EXTERNAL_HANDLE;"""
 old2 = """      if (info.offsets[i] == 0) {
@@ -516,7 +561,7 @@ old2 = """      if (info.offsets[i] == 0) {
          mesa_loge("disjoint planes (info.offsets[%zu] == 0) unsupported", i);
          break;
       }"""
-new2 = """      if (info.offsets[i] == 0 && !k60_qcom_p010_ubwc) {
+new2 = """      if (info.offsets[i] == 0 && !k60_qcom_p010_ubwc && !k60_qcom_nv12_ubwc) {
          is_disjoint = true;
          mesa_loge("disjoint planes (info.offsets[%zu] == 0) unsupported", i);
          break;
@@ -526,7 +571,7 @@ for idx, (old, new) in enumerate(((old1, new1), (old2, new2)), 1):
         raise SystemExit(f"vk_android anchor {idx} expected 1, got {s.count(old)}")
     s = s.replace(old, new, 1)
 p.write_text(s, encoding="utf-8")
-print("VK_ANDROID_P010_NORMALIZATION=PASS")
+print("VK_ANDROID_P010_AND_NV12_UBWC_NORMALIZATION=PASS")
 PYVKMIN
 
 # Validate the exact source set from MR !45721. Do not assert symbols in unrelated files.
@@ -655,6 +700,8 @@ print("TURNIP_P010_QCOM_DX_MODIFIER=PASS")
 PY
 grep -q 'DRM_FORMAT_MOD_QCOM_COMPRESSED | DRM_FORMAT_MOD_QCOM_DX' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "Turnip QCOM UBWC|DX support missing"
 grep -q 'k60_qcom_p010_ubwc' "$MESA/src/vulkan/runtime/vk_android.c" || die "HAL 0x124 zero-offset exception missing"
+grep -q 'k60_qcom_nv12_ubwc' "$MESA/src/vulkan/runtime/vk_android.c" || die "HAL 0x7fa30c06 NV12 UBWC normalization missing"
+grep -q 'VK_FORMAT_G8_B8R8_2PLANE_420_UNORM' "$MESA/src/freedreno/vulkan/tu_image.cc" || die "QCOM NV12 UBWC FDL stitch missing"
 grep -q 'case DRM_FORMAT_P010:' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream P010 AHB format resolver missing"
 grep -q 'VK_FORMAT_G10X6_B10X6R10X6_2PLANE_420_UNORM_3PACK16' "$MESA/src/vulkan/runtime/vk_android.c" || die "Upstream Vulkan P010 mapping missing"
 
@@ -1041,7 +1088,7 @@ FD730 Gen1 quirk: has_scalar_predicates=False; has_early_preamble=False (source-
 Turnip P010 source: Mesa MR !45721 ($P010_MR_PATCH)
 NDK: $NDK_VERSION
 ELF validation: AArch64 + Android HAL HMI + exact SONAME vulkan.adreno.so passed; IMapper4 build graph enabled.
-Scoped routing: only HAL 0x124 selects Mapper4; all other HAL formats select Mesa's upstream fallback provider. HAL 0x124 QCOM UBWC P010 is normalized from four hardware layout entries to two logical Vulkan planes with zero plane offsets, then Turnip stitches the Y/UV FDL layouts using the QCOM UBWC allocation rules.
+Scoped routing: only HAL 0x124 and HAL 0x7fa30c06 select Mapper4; all other HAL formats select Mesa's upstream fallback provider. P010_UBWC and Venus NV12 UBWC are normalized from validated four-entry hardware layouts to two logical Vulkan planes, then Turnip stitches the Y/UV FDL layouts using QCOM UBWC allocation rules.
 
 HAL 0x124 Mapper4 FourCC NV12 is strictly converted to DRM_FORMAT_P010; any other reported FourCC is rejected. Its four hardware layout entries must all reference native_handle FD0; FD1 remains the private Qualcomm metadata sidecar. The Vulkan explicit-layout boundary retains the first two data pitches, reports two logical planes with offsets 0,0, and bypasses the generic disjoint-plane heuristic only for this exact HAL/FourCC/modifier case. Turnip then uses fdl6_layout_multiplanar_image() to calculate the UV metadata/data offsets. All other formats and modifiers retain upstream handling. The legacy QCOM fallback also retains its two-logical-plane FD0 guard.
 Build profile: minimal Dolby Vision P010 fix; diagnostic logging removed; unrelated linear P010 HAL mapping omitted. Legacy QCOM FD0 guard retained as a defensive fallback.
